@@ -1,0 +1,72 @@
+# Vulnerabilities inherited from the base image
+# ghcr.io/houthacker/nightscout-autotune:latest (Alpine 3.22.1 OS packages +
+# its pre-baked oref0/nightscout-autotune Node toolkit's dependencies).
+#
+# Reviewed 2026-07-28: zero of these originate from our own code or our own
+# package.json — `npm audit` on service/'s own dependencies (express, pino,
+# pino-http) reports 0 vulnerabilities. This image publishes only one tag
+# ("latest", ~9 months stale at review time) and no alternative exists to
+# switch to. Rebuilding the toolkit's dependency tree ourselves is out of
+# scope: docs/design-profile-tuning.md §1 documents that this exact pinned
+# version is the one already validated (FR1) against the user's real
+# Nightscout data — bumping its transitive dependencies risks silently
+# changing oref0's numerical behavior, which is not an acceptable trade for
+# patching npm-CLI-adjacent packages (glob, minimatch, handlebars, tar, etc.)
+# that aren't in this service's own runtime request path.
+#
+# Re-review whenever the base image is rebuilt/updated upstream, or
+# periodically (e.g. alongside a UAT pass) — do not treat this list as
+# permanent.
+
+# --- Alpine OS packages (27) ---
+CVE-2025-15467
+CVE-2025-58050
+CVE-2025-69421
+CVE-2026-12143
+CVE-2026-14257
+CVE-2026-22184
+CVE-2026-25210
+CVE-2026-26996
+CVE-2026-27135
+CVE-2026-27903
+CVE-2026-27904
+CVE-2026-31789
+CVE-2026-33630
+CVE-2026-40200
+CVE-2026-45186
+CVE-2026-45447
+CVE-2026-56131
+CVE-2026-56407
+CVE-2026-56408
+
+# --- Node toolkit dependencies (71) ---
+CVE-2020-7712
+CVE-2021-44906
+CVE-2022-24999
+CVE-2022-3517
+CVE-2024-21488
+CVE-2024-4068
+CVE-2025-7783
+CVE-2026-13149
+CVE-2026-23745
+CVE-2026-23950
+CVE-2026-24842
+CVE-2026-26960
+CVE-2026-28387
+CVE-2026-28388
+CVE-2026-28389
+CVE-2026-28390
+CVE-2026-29786
+CVE-2026-31802
+CVE-2026-33671
+CVE-2026-33937
+CVE-2026-33938
+CVE-2026-33939
+CVE-2026-33940
+CVE-2026-33941
+CVE-2026-4800
+CVE-2026-48815
+CVE-2026-59869
+CVE-2026-59873
+CVE-2026-59874
+GHSA-5c6j-r48x-rmvq

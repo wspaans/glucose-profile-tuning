@@ -81,6 +81,9 @@ jobs:
       - name: Trivy scan
         # v0.25.0 gepind om dezelfde reden als in glucose-dashboard's pipeline:
         # de laatste puur-Docker-gebaseerde release, geen token-issue op act_runner.
+        # trivyignores: service/.trivyignore documenteert waarom — alle 98
+        # bevindingen komen uit het basisimage (ghcr.io/houthacker/nightscout-autotune),
+        # niet uit onze eigen code (npm audit op service/ is schoon).
         uses: aquasecurity/trivy-action@v0.25.0
         with:
           image-ref: gitea.zb-kw.duckdns.org/willemjan/autotune-service:${{ gitea.sha }}
@@ -89,6 +92,7 @@ jobs:
           ignore-unfixed: true
           vuln-type: os,library
           severity: CRITICAL,HIGH
+          trivyignores: service/.trivyignore
 
       - name: Login bij Gitea-registry
         run: echo "${{ secrets.REGISTRY_TOKEN }}" | docker login gitea.zb-kw.duckdns.org -u willemjan --password-stdin
