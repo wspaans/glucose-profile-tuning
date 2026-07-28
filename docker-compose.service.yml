@@ -1,0 +1,21 @@
+services:
+  autotune-service:
+    image: gitea.zb-kw.duckdns.org/willemjan/autotune-service:latest
+    container_name: autotune-service
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      TZ: Europe/Amsterdam
+    env_file:
+      - .env # zie service/.env.example
+    volumes:
+      - autotune-data:/data
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  autotune-data:

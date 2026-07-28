@@ -1,0 +1,30 @@
+import { createApp } from "./app.js";
+import { loadConfig } from "./config.js";
+import { logger, redactSecret } from "./logger.js";
+import { openDb } from "./db.js";
+
+/**
+ * Process entrypoint. Loads config (crashing loudly on misconfiguration —
+ * see `config.js`), opens the SQLite database, builds the Express app, and
+ * starts listening.
+ *
+ * Kept deliberately thin: anything more than wiring belongs in `app.js`,
+ * `db.js`, or a route module, where it's unit-testable without spinning up
+ * a real HTTP listener.
+ */
+function main() {
+  const config = loadConfig();
+  logger.info(
+    { nsHost: config.nsHost, apiKey: redactSecret(config.apiKey), nsToken: redactSecret(config.nsToken) },
+    "starting autotune-service"
+  );
+
+  openDb(config.dbPath);
+  const app = createApp(config);
+
+  app.listen(config.port, () => {
+    logger.info({ port: config.port }, "autotune-service listening");
+  });
+}
+
+main();

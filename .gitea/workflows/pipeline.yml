@@ -1,0 +1,167 @@
+name: CI/CD
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  # ---------------------------------------------------------------------
+  # 1a. Service tests (Node) — runs on push AND pull_request (NFR4: this
+  #     pipeline can end in a write to a real medical-data store, so tests
+  #     must gate merge, not just run after the fact).
+  # ---------------------------------------------------------------------
+  test-service:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: service
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Installeer dependencies
+        run: npm install
+      - name: Lint (eslint)
+        run: npm run lint
+      - name: Unit tests
+        run: npm test
+
+  # ---------------------------------------------------------------------
+  # 1b. App tests (Python)
+  # ---------------------------------------------------------------------
+  test-app:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Installeer dependencies
+        run: pip install -r requirements.txt
+      - name: Lint (ruff)
+        run: ruff check .
+      - name: Unit tests (pytest)
+        run: pytest tests/ -v
+
+  # ---------------------------------------------------------------------
+  # 2. SonarQube — codekwaliteit-gate over beide subprojecten
+  # ---------------------------------------------------------------------
+  sonarqube:
+    runs-on: ubuntu-latest
+    needs: [test-service, test-app]
+    if: gitea.event_name == 'push'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: SonarQube scan
+        uses: sonarsource/sonarqube-scan-action@v6
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          SONAR_HOST_URL: ${{ vars.SONAR_HOST_URL }}
+
+  # ---------------------------------------------------------------------
+  # 3a. autotune-service image bouwen + Trivy + push
+  # ---------------------------------------------------------------------
+  build-and-scan-service:
+    runs-on: ubuntu-latest
+    needs: [test-service, sonarqube]
+    if: gitea.event_name == 'push'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build Docker image
+        run: docker build -t gitea.zb-kw.duckdns.org/willemjan/autotune-service:${{ gitea.sha }} service
+
+      - name: Trivy scan
+        # v0.25.0 gepind om dezelfde reden als in glucose-dashboard's pipeline:
+        # de laatste puur-Docker-gebaseerde release, geen token-issue op act_runner.
+        uses: aquasecurity/trivy-action@v0.25.0
+        with:
+          image-ref: gitea.zb-kw.duckdns.org/willemjan/autotune-service:${{ gitea.sha }}
+          format: table
+          exit-code: "1"
+          ignore-unfixed: true
+          vuln-type: os,library
+          severity: CRITICAL,HIGH
+
+      - name: Login bij Gitea-registry
+        run: echo "${{ secrets.REGISTRY_TOKEN }}" | docker login gitea.zb-kw.duckdns.org -u willemjan --password-stdin
+
+      - name: Tag en push
+        run: |
+          docker tag gitea.zb-kw.duckdns.org/willemjan/autotune-service:${{ gitea.sha }} gitea.zb-kw.duckdns.org/willemjan/autotune-service:latest
+          docker push gitea.zb-kw.duckdns.org/willemjan/autotune-service:${{ gitea.sha }}
+          docker push gitea.zb-kw.duckdns.org/willemjan/autotune-service:latest
+
+  # ---------------------------------------------------------------------
+  # 3b. autotune-app image bouwen + Trivy + push
+  # ---------------------------------------------------------------------
+  build-and-scan-app:
+    runs-on: ubuntu-latest
+    needs: [test-app, sonarqube]
+    if: gitea.event_name == 'push'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build Docker image
+        run: docker build -t gitea.zb-kw.duckdns.org/willemjan/autotune-app:${{ gitea.sha }} app
+
+      - name: Trivy scan
+        uses: aquasecurity/trivy-action@v0.25.0
+        with:
+          image-ref: gitea.zb-kw.duckdns.org/willemjan/autotune-app:${{ gitea.sha }}
+          format: table
+          exit-code: "1"
+          ignore-unfixed: true
+          vuln-type: os,library
+          severity: CRITICAL,HIGH
+
+      - name: Login bij Gitea-registry
+        run: echo "${{ secrets.REGISTRY_TOKEN }}" | docker login gitea.zb-kw.duckdns.org -u willemjan --password-stdin
+
+      - name: Tag en push
+        run: |
+          docker tag gitea.zb-kw.duckdns.org/willemjan/autotune-app:${{ gitea.sha }} gitea.zb-kw.duckdns.org/willemjan/autotune-app:latest
+          docker push gitea.zb-kw.duckdns.org/willemjan/autotune-app:${{ gitea.sha }}
+          docker push gitea.zb-kw.duckdns.org/willemjan/autotune-app:latest
+
+  # ---------------------------------------------------------------------
+  # 4a. Deploy autotune-service — SSH naar LXC 102
+  # ---------------------------------------------------------------------
+  deploy-service:
+    runs-on: ubuntu-latest
+    needs: build-and-scan-service
+    steps:
+      - name: Deploy via SSH
+        uses: appleboy/ssh-action@v1
+        with:
+          host: ${{ secrets.DEPLOY_HOST_SERVICE }}
+          username: ${{ secrets.DEPLOY_USER }}
+          key: ${{ secrets.DEPLOY_SSH_KEY }}
+          script: |
+            cd /opt/autotune-service
+            docker compose pull
+            docker compose up -d
+
+  # ---------------------------------------------------------------------
+  # 4b. Deploy autotune-app — SSH naar LXC 120 (naast glucose-dashboard)
+  # ---------------------------------------------------------------------
+  deploy-app:
+    runs-on: ubuntu-latest
+    needs: build-and-scan-app
+    steps:
+      - name: Deploy via SSH
+        uses: appleboy/ssh-action@v1
+        with:
+          host: ${{ secrets.DEPLOY_HOST_APP }}
+          username: ${{ secrets.DEPLOY_USER }}
+          key: ${{ secrets.DEPLOY_SSH_KEY }}
+          script: |
+            cd /opt/autotune-app
+            docker compose pull
+            docker compose up -d
