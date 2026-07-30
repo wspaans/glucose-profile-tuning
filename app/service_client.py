@@ -91,3 +91,133 @@ def check_health() -> bool:
     except requests.RequestException:
         return False
     return response.status_code == 200 and response.json().get("status") == "ok"
+
+
+def list_profiles() -> list[str]:
+    """Haal de Nightscout-profielnamen op (`GET /v1/profiles`).
+
+    Backt FR3's profielkeuze-dropdown ("selecteer een huidig profiel om te
+    tunen, live opgehaald uit Nightscout") — de app zelf kent Nightscout
+    niet, dit gaat via autotune-service's eigen passthrough
+    (service/src/routes/profiles.js).
+
+    Returns:
+        Alfabetisch gesorteerde profielnamen; lege lijst als Nightscout
+        (nog) geen profieldocument heeft.
+
+    Raises:
+        AutotuneServiceError: bij ontbrekende configuratie, een netwerkfout,
+            of een niet-200 respons (bv. 502 als autotune-service zelf
+            Nightscout niet kon bereiken).
+    """
+    url = f"{_base_url()}/v1/profiles"
+    try:
+        response = requests.get(url, headers=_headers(), timeout=_TIMEOUT_SECONDS)
+    except requests.RequestException as exc:
+        raise AutotuneServiceError(f"Kon Nightscout-profielen niet ophalen: {exc}") from exc
+
+    if response.status_code != 200:
+        raise AutotuneServiceError(
+            f"Onverwachte respons van autotune-service ({response.status_code}) "
+            f"bij het ophalen van profielen: {response.text}"
+        )
+    return response.json()["profiles"]
+
+
+def start_analysis(
+    days: int,
+    *,
+    profile_name: str | None = None,
+    autosens_min: float | None = None,
+    autosens_max: float | None = None,
+    insulin_type: str | None = None,
+    min_5m_carb_impact: float | None = None,
+    uam_as_basal: bool = False,
+) -> str:
+    """Start een handmatige analyse (`POST /v1/analyses`) en geef het run-id terug.
+
+    Let op de veldnamen in de request body: camelCase (`profileName`,
+    `autosensMin`, ...), niet snake_case — dat is wat
+    service/src/routes/analyses.js#parseAnalysisRequest verwacht, bewust
+    consistent met de rest van die JS-codebase (zie
+    docs/reference/service.md). De respons van `get_analysis()` gebruikt
+    juist wél snake_case sleutels, direct overgenomen van de
+    `analysis_runs`-kolomnamen — deze asymmetrie zit dus al in de
+    service's eigen API, niet iets wat deze client verzint.
+
+    Args:
+        days: aantal dagen historie om te analyseren.
+        profile_name: naam van het Nightscout-profiel om vanuit te tunen;
+            weggelaten betekent "het huidige standaardprofiel" (net als de
+            onderliggende CLI, zie docs/design-profile-tuning.md §3.3).
+        uam_as_basal: of UAM als basal geclassificeerd moet worden.
+            Verplicht voor de onderliggende CLI, maar heeft hier een
+            default (False) — zie service/src/routes/analyses.js.
+
+    Returns:
+        Het nieuwe run-id.
+
+    Raises:
+        AutotuneServiceError: bij ontbrekende configuratie, een netwerkfout,
+            een 409 (er loopt al een analyse), of enige andere onverwachte
+            respons (bv. 400 bij een validatiefout).
+    """
+    body: dict[str, object] = {"days": days, "uamAsBasal": uam_as_basal}
+    if profile_name is not None:
+        body["profileName"] = profile_name
+    if autosens_min is not None:
+        body["autosensMin"] = autosens_min
+    if autosens_max is not None:
+        body["autosensMax"] = autosens_max
+    if insulin_type is not None:
+        body["insulinType"] = insulin_type
+    if min_5m_carb_impact is not None:
+        body["min5mCarbImpact"] = min_5m_carb_impact
+
+    url = f"{_base_url()}/v1/analyses"
+    try:
+        response = requests.post(url, json=body, headers=_headers(), timeout=_TIMEOUT_SECONDS)
+    except requests.RequestException as exc:
+        raise AutotuneServiceError(f"Kon geen analyse starten: {exc}") from exc
+
+    if response.status_code == 409:
+        raise AutotuneServiceError("Er loopt al een analyse. Wacht tot deze klaar is.")
+    if response.status_code != 202:
+        raise AutotuneServiceError(
+            f"Onverwachte respons van autotune-service ({response.status_code}) "
+            f"bij het starten van een analyse: {response.text}"
+        )
+    return response.json()["id"]
+
+
+def get_analysis(job_id: str) -> dict:
+    """Haal één analyse-run op (`GET /v1/analyses/{id}`).
+
+    Args:
+        job_id: het run-id, zoals teruggegeven door `start_analysis()`.
+
+    Returns:
+        De volledige run als dict — sleutels zijn de ruwe
+        `analysis_runs`-kolomnamen (snake_case) plus `current_profile`/
+        `proposed_profile`/`staged_profile`/`staging_decisions` als al
+        geparste JSON (geen dubbel-geëncodeerde strings), zie
+        service/src/routes/analyses.js#serializeRun.
+
+    Raises:
+        AutotuneServiceError: bij ontbrekende configuratie, een netwerkfout,
+            een 404 (onbekend run-id), of enige andere onverwachte respons.
+    """
+    url = f"{_base_url()}/v1/analyses/{job_id}"
+    try:
+        response = requests.get(url, headers=_headers(), timeout=_TIMEOUT_SECONDS)
+    except requests.RequestException as exc:
+        raise AutotuneServiceError(f"Kon analyse {job_id} niet ophalen: {exc}") from exc
+
+    if response.status_code == 404:
+        raise AutotuneServiceError(f"Analyse {job_id} niet gevonden.")
+    if response.status_code != 200:
+        raise AutotuneServiceError(
+            f"Onverwachte respons van autotune-service ({response.status_code}) "
+            f"bij het ophalen van analyse {job_id}: {response.text}"
+        )
+    return response.json()
