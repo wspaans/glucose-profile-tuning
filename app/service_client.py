@@ -93,17 +93,22 @@ def check_health() -> bool:
     return response.status_code == 200 and response.json().get("status") == "ok"
 
 
-def list_profiles() -> list[str]:
-    """Haal de Nightscout-profielnamen op (`GET /v1/profiles`).
+def list_profiles() -> list[dict]:
+    """Haal de Nightscout-profielen op, met detail (`GET /v1/profiles`).
 
     Backt FR3's profielkeuze-dropdown ("selecteer een huidig profiel om te
-    tunen, live opgehaald uit Nightscout") — de app zelf kent Nightscout
-    niet, dit gaat via autotune-service's eigen passthrough
-    (service/src/routes/profiles.js).
+    tunen, live opgehaald uit Nightscout") **en** de live preview eronder
+    ("de waarden van het gekozen profiel moeten onder de dropdown getoond
+    worden") — de app zelf kent Nightscout niet, dit gaat via
+    autotune-service's eigen passthrough (service/src/routes/profiles.js).
 
     Returns:
-        Alfabetisch gesorteerde profielnamen; lege lijst als Nightscout
-        (nog) geen profieldocument heeft.
+        Alfabetisch gesorteerd op naam; lege lijst als Nightscout (nog)
+        geen profieldocument heeft. Elk element:
+        `{"name", "dia", "units", "basal", "sens", "carbratio"}`, waarbij
+        `basal`/`sens`/`carbratio` lijsten van `{"time", "value"}` zijn —
+        de Nightscout-*eigen* profielvorm (niet de door autotune
+        geconverteerde oref0-vorm die `profile_compare.py` gebruikt).
 
     Raises:
         AutotuneServiceError: bij ontbrekende configuratie, een netwerkfout,

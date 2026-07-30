@@ -167,17 +167,31 @@ never the plain value.
 Thrown when Nightscout can't be reached or returns a non-2xx response.
 Route handlers map it to a `502` (upstream problem) rather than a `500`.
 
-### `listProfileNames(config, fetchFn?) -> Promise<string[]>`
+### `listProfiles(config, fetchFn?) -> Promise<ProfileSummary[]>`
 The one piece of direct Nightscout HTTP client code in the service —
 everything else (analysis, staging) goes through the bundled oref0 CLI
-tools, but there's no CLI subcommand for "list profile names." Calls
+tools, but there's no CLI subcommand for "list profiles." Calls
 `GET /api/v1/profile.json?count=1` with an `api-secret` header set to the
 sha1 hex of `config.nsToken ?? config.nsApiSecret` (reusing the exact auth
 convention already verified to work for the CLI, rather than introducing
-Nightscout's separate `?token=` query-param convention untested). Returns
-the alphabetically-sorted keys of the latest document's `store` object, or
-`[]` if Nightscout has no profile document at all. `fetchFn` defaults to
-the global `fetch`; tests inject a fake.
+Nightscout's separate `?token=` query-param convention untested).
+
+Returns every profile in the latest document's `store` object,
+alphabetically sorted by name (`[]` if Nightscout has no profile document
+at all), each summarized as `{name, dia, units, basal, sens, carbratio}` —
+`basal`/`sens`/`carbratio` are `{time, value}` arrays, `timeAsSeconds`
+dropped since the frontend's preview (FR3) only needs `time`/`value`.
+Note this is Nightscout's **native** profile shape
+(`store[name].{dia,units,basal,sens,carbratio}`, each schedule entry
+`{time, timeAsSeconds, value}`) — verified against a real fixture
+(`houthacker/nightscout-autotune/tests/resources/ns_profile.json`), not
+assumed — which is a **different** shape from the oref0-converted one
+`jobRunner.js`/`profile_compare.py` work with
+(`basalprofile[]`/`isfProfile.sensitivities[]`/`carb_ratios.schedule[]`).
+A profile missing a schedule array degrades to `[]` for that field rather
+than throwing, since Nightscout is an external system whose data isn't
+fully within our control. `fetchFn` defaults to the global `fetch`; tests
+inject a fake.
 
 ## `src/routes/profiles.js`
 
@@ -280,9 +294,14 @@ core (FR2) ... POST/GET /v1/analyses only" scope. Phase 2
 (`nightscoutClient.js`, `routes/profiles.js`) is also done: `GET
 /v1/profiles`, added alongside the frontend read path since FR3's profile
 dropdown needs it — a small deviation from the original "Phase 4 adds ...
-GET /v1/profiles" note below, made because building the frontend without
-it would ship an FR3 that can't actually satisfy its own acceptance
-criterion. Phase 3 adds `/v1/analyses/{id}/stage` (wrapping
+GET /v1/profiles" note, made because building the frontend without it
+would ship an FR3 that can't actually satisfy its own acceptance
+criterion. A small follow-up after Phase 2 shipped
+(`listProfileNames` → `listProfiles`) reworked that endpoint to return
+each profile's DIA/basal/ISF/carb-ratio detail, not just names — the
+frontend's profile dropdown grew a live preview of the selected profile
+(design-profile-tuning.md §4.2 point 2), which needed more than a name
+list. Phase 3 adds `/v1/analyses/{id}/stage` (wrapping
 `oref0-upload-profile`) alongside the frontend staging UI it pairs with.
 Phase 4 adds the nightly `node-cron` scheduler. Each addition gets its own
 section above in the same PR that introduces it.*

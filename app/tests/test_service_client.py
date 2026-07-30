@@ -80,10 +80,11 @@ def _configure(monkeypatch):
     monkeypatch.setenv("AUTOTUNE_SERVICE_API_KEY", "abc123")
 
 
-def test_list_profiles_returns_names(monkeypatch):
+def test_list_profiles_returns_details(monkeypatch):
     _configure(monkeypatch)
-    monkeypatch.setattr(sc.requests, "get", lambda *a, **k: FakeResponse({"profiles": ["Default", "Winter"]}))
-    assert sc.list_profiles() == ["Default", "Winter"]
+    profile = {"name": "Default", "dia": 5, "units": "mmol", "basal": [{"time": "00:00", "value": 0.25}]}
+    monkeypatch.setattr(sc.requests, "get", lambda *a, **k: FakeResponse({"profiles": [profile]}))
+    assert sc.list_profiles() == [profile]
 
 
 def test_list_profiles_raises_on_non_200(monkeypatch):

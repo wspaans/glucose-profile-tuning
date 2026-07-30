@@ -51,9 +51,14 @@ health check, not an exceptional one. Still raises `AutotuneServiceError`
 if `AUTOTUNE_SERVICE_URL` itself isn't configured, since that's a
 configuration bug rather than a runtime connectivity state.
 
-### `list_profiles() -> list[str]`
-Calls `GET /v1/profiles`, for FR3's profile-select dropdown. Returns
-alphabetically-sorted profile names, or `[]` if Nightscout has none.
+### `list_profiles() -> list[dict]`
+Calls `GET /v1/profiles`, for FR3's profile-select dropdown **and** its
+live details preview. Returns profiles alphabetically sorted by name
+(`[]` if Nightscout has none), each a dict with `name`, `dia`, `units`,
+and `basal`/`sens`/`carbratio` (lists of `{time, value}`) — Nightscout's
+own native profile shape, passed through as-is from
+`service/src/nightscoutClient.js#listProfiles`; **not** the oref0-converted
+shape `profile_compare.py` works with.
 
 ### `start_analysis(days, *, profile_name=None, autosens_min=None, autosens_max=None, insulin_type=None, min_5m_carb_impact=None, uam_as_basal=False) -> str`
 Calls `POST /v1/analyses` and returns the new run's id. Request body keys
@@ -126,9 +131,19 @@ Module-level script, no importable functions — smoke-tested via
 `glucose-dashboard`'s pages, since this one has real per-status branching
 worth verifying actually renders (see that test file's docstring).
 
-Form (days, profile dropdown from `list_profiles()`, UAM checkbox, an
-expander with autosens/insulin-type/carb-impact overrides) → on submit,
-`start_analysis(...)` and store the returned id in
+Profile dropdown (`list_profiles()`) + its live preview
+(`_render_profile_preview`) are rendered **outside** `st.form` — a form
+only reruns on submit, so a selectbox inside one can't drive a live
+preview of the selection (matches `developing-with-streamlit`'s guidance
+against forms for "inputs that depend on each other"). Selecting a
+profile immediately shows three small tables (basal/ISF/carb-ratio,
+`{time, value}`) plus a DIA/units caption, sourced straight from
+`list_profiles()`'s response — no extra network round-trip on selection
+change, since all profiles' details were already fetched once up front.
+
+The rest of the form (days, UAM checkbox, an expander with
+autosens/insulin-type/carb-impact overrides) stays inside `st.form` as
+before — on submit, `start_analysis(...)` and store the returned id in
 `st.session_state["current_job_id"]` → `st.rerun()`. Once a job id is set,
 re-fetches it on every full rerun and branches on `status`:
 `pending`/`running` mounts `_poll()`, an `@st.fragment(run_every="5s")`
@@ -173,9 +188,14 @@ file, per `design-profile-tuning.md` §9's phasing.
 *Phase 1/2 (`list_profiles`/`start_analysis`/`get_analysis` in
 `service_client.py`, `profile_compare.py`, both pages above) are done —
 FR3 and FR4's read path, per
-[design-profile-tuning.md §9](../design-profile-tuning.md). Phase 3 adds
-`merge_profile()` (pure function, the one piece of real editing/merge
-logic on this side of the system — see `design-profile-tuning.md` §4.3),
-an `st.data_editor` staging grid on page 2, and the `/stage` call. Phase 4
-adds the nightly-runs and history pages. Each addition gets its own
-section above in the same PR that introduces it.*
+[design-profile-tuning.md §9](../design-profile-tuning.md). A small
+follow-up after Phase 2 shipped added the profile-details preview on page
+1 (design-profile-tuning.md §4.2 point 2, added by user edit) —
+`list_profiles()` grew from returning bare names to full profile detail,
+and `_render_profile_preview` renders it live as the dropdown selection
+changes. Phase 3 adds `merge_profile()` (pure function, the one piece of
+real editing/merge logic on this side of the system — see
+`design-profile-tuning.md` §4.3), an `st.data_editor` staging grid on page
+2, and the `/stage` call. Phase 4 adds the nightly-runs and history pages.
+Each addition gets its own section above in the same PR that introduces
+it.*

@@ -191,7 +191,7 @@ isolation).
    `AUTOTUNE_SERVICE_URL` + `AUTOTUNE_SERVICE_API_KEY` from env, shows a
    connectivity check against `GET /healthz`.
 2. **`pages/1_Nieuwe_Analyse.py`** (FR3) — form: days, starting profile
-   (dropdown from `GET /v1/profiles`), an expander for advanced overrides
+   (dropdown from `GET /v1/profiles`), the values from the chosen profile should be shown below the dropdonw, an expander for advanced overrides
    (autosens min/max, insulin type, min 5-min carb impact). Submits
    `POST /v1/analyses`, then polls `GET /v1/analyses/{id}` (via
    `st.spinner` + a rerun loop) until `done`/`failed`; a clear NS-connection
