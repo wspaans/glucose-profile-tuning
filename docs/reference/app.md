@@ -51,6 +51,66 @@ health check, not an exceptional one. Still raises `AutotuneServiceError`
 if `AUTOTUNE_SERVICE_URL` itself isn't configured, since that's a
 configuration bug rather than a runtime connectivity state.
 
+### `list_profiles() -> list[str]`
+Calls `GET /v1/profiles`, for FR3's profile-select dropdown. Returns
+alphabetically-sorted profile names, or `[]` if Nightscout has none.
+
+### `start_analysis(days, *, profile_name=None, autosens_min=None, autosens_max=None, insulin_type=None, min_5m_carb_impact=None, uam_as_basal=False) -> str`
+Calls `POST /v1/analyses` and returns the new run's id. Request body keys
+are **camelCase** (`profileName`, `autosensMin`, …) — matching what
+`service/src/routes/analyses.js#parseAnalysisRequest` actually expects,
+not the snake_case in the design doc's illustrative example (see that
+file's own docstring for why). Optional args that are left `None` are
+omitted from the body entirely rather than sent as `null` — the server
+would reject a wrong-typed `null` for an optional field it doesn't
+recognize as "absent." Raises `AutotuneServiceError` with a specific
+message on a `409` (an analysis is already running) as well as on any
+other non-`202` response or network failure.
+
+### `get_analysis(job_id) -> dict`
+Calls `GET /v1/analyses/{id}`. Returns the response body as-is: **snake_case**
+keys (`current_profile`, `proposed_profile`, `staged_profile`,
+`staging_decisions`, plus the raw `analysis_runs` column names) — this
+asymmetry with `start_analysis`'s camelCase request already exists in the
+service's own API (see `service/src/routes/analyses.js#serializeRun`), not
+something invented on this side. Raises `AutotuneServiceError` on a `404`
+(unknown id) or any other non-`200` response or network failure.
+
+## `profile_compare.py`
+
+Pure comparison functions backing FR4's "every changed value is visually
+distinguishable" requirement — no Streamlit imports, so they're tested
+directly (`tests/test_profile_compare.py`) without needing a page harness.
+The oref0 profile shape these functions read
+(`basalprofile[]`/`isfProfile.sensitivities[]`/`carb_ratios.schedule[]`/
+`dia`) was verified against a real fixture from
+`github.com/houthacker/nightscout-autotune`
+(`tests/resources/oaps_profile.json`), not assumed.
+
+### `compare_schedule(current_entries, proposed_entries, value_key) -> list[dict]`
+Aligns two lists of schedule entries (e.g. `basalprofile`) by time-of-day
+into rows of `{time, current, proposed, changed}`. Takes the **union** of
+every time slot appearing in either side (not just the current profile's
+slots), so a slot only autotune proposes — or only the current profile
+has — still shows up, correctly flagged `changed`, instead of silently
+being dropped from the comparison.
+
+### `compare_basal(current, proposed) -> list[dict]`
+`compare_schedule` over `basalprofile[].rate` (U/hr).
+
+### `compare_isf(current, proposed) -> list[dict]`
+`compare_schedule` over `isfProfile.sensitivities[].sensitivity`. No unit
+conversion is applied — see the function's own docstring for why (genuine
+uncertainty over whether the CLI already converts to `out_units`, not
+verified against real output yet) and render the unit in the UI from
+`profile.get("out_units")` rather than assuming mmol.
+
+### `compare_carb_ratio(current, proposed) -> list[dict]`
+`compare_schedule` over `carb_ratios.schedule[].ratio` (g/U).
+
+### `compare_dia(current, proposed) -> dict`
+Single-value comparison (DIA has no time schedule): `{current, proposed, changed}`.
+
 ## `app.py`
 
 ### Module-level script (Streamlit entrypoint, no importable functions)
@@ -58,12 +118,64 @@ Sets page config, calls `require_auth()`, renders the title/caption, and
 shows a connected/not-connected banner driven by `check_health()`. This is
 the landing page shown before any pages/*.py page is selected.
 
+## `pages/1_Nieuwe_Analyse.py` (FR3)
+
+Module-level script, no importable functions — smoke-tested via
+`streamlit.testing.v1.AppTest` in `tests/test_page_nieuwe_analyse.py`
+(mocking `service_client`) rather than left untested like
+`glucose-dashboard`'s pages, since this one has real per-status branching
+worth verifying actually renders (see that test file's docstring).
+
+Form (days, profile dropdown from `list_profiles()`, UAM checkbox, an
+expander with autosens/insulin-type/carb-impact overrides) → on submit,
+`start_analysis(...)` and store the returned id in
+`st.session_state["current_job_id"]` → `st.rerun()`. Once a job id is set,
+re-fetches it on every full rerun and branches on `status`:
+`pending`/`running` mounts `_poll()`, an `@st.fragment(run_every="5s")`
+that re-fetches on its own timer and shows a spinner-equivalent info
+message, calling bare `st.rerun()` (full-app scope) once the status turns
+terminal so the outer script's branch takes over instead of the fragment
+re-mounting. `done` shows a "Bekijk resultaat" button
+(`st.switch_page("pages/2_Overzicht_Resultaat.py")`) and a reset button.
+`failed` shows `job["error_message"]` verbatim (FR3's "fail loud, don't
+hang" acceptance criterion) with a retry button. A profile-fetch failure
+degrades gracefully (error shown, form still usable with the default
+profile) rather than blocking the page — the hard failure surface for bad
+Nightscout credentials is the actual analysis start, not the dropdown.
+
+## `pages/2_Overzicht_Resultaat.py` (FR4)
+
+Module-level script, no importable functions — smoke-tested the same way
+as page 1, in `tests/test_page_overzicht_resultaat.py`.
+
+Reads `st.session_state["current_job_id"]` (set by page 1); shows an info
+message and stops if unset or if the run isn't `done` yet. Otherwise
+fetches the run and renders: a DIA comparison (two `st.metric`s), then one
+`st.dataframe` per schedule (`compare_basal`/`compare_isf`/
+`compare_carb_ratio` from `profile_compare.py`) with columns
+time/current/proposed/`changed` — the `changed` boolean column renders as
+Streamlit's default read-only checkbox glyph, satisfying FR4's "visually
+distinguishable" requirement without a `pandas.Styler` (column_config is
+enough; Styler is reserved for cases that need actual color, per the
+project's Streamlit conventions) — then the raw
+`autotune_recommendations.log` in an expander, exactly as
+`design-profile-tuning.md` §4.2 specifies (not parsed/joined per-row; the
+log's real format was confirmed via a
+`houthacker/nightscout-autotune` test fixture but joining it against
+specific rows is deferred, not attempted here).
+
+Staging (accept/reject/adjust per slot, `st.data_editor`, `/stage`, FR5/
+FR6/FR8) is **not** in this page yet — a later phase adds it to the same
+file, per `design-profile-tuning.md` §9's phasing.
+
 ---
 
-*Phase 2 will add: `pages/1_Nieuwe_Analyse.py` (trigger + poll a job) and
-the `POST /v1/analyses` / `GET /v1/analyses/{id}` functions in
-`service_client.py`. Phase 3 adds `merge_profile()` (pure function, the one
-piece of real business logic on this side of the system — see
-`design-profile-tuning.md` §4.3) and the staging call. Phase 4 adds the
-nightly-runs and history pages. Each addition gets its own section above in
-the same PR that introduces it.*
+*Phase 1/2 (`list_profiles`/`start_analysis`/`get_analysis` in
+`service_client.py`, `profile_compare.py`, both pages above) are done —
+FR3 and FR4's read path, per
+[design-profile-tuning.md §9](../design-profile-tuning.md). Phase 3 adds
+`merge_profile()` (pure function, the one piece of real editing/merge
+logic on this side of the system — see `design-profile-tuning.md` §4.3),
+an `st.data_editor` staging grid on page 2, and the `/stage` call. Phase 4
+adds the nightly-runs and history pages. Each addition gets its own
+section above in the same PR that introduces it.*

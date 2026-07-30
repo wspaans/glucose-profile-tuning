@@ -151,6 +151,47 @@ the CLI's own defaults apply), `sha1Hex`, `runAutotuneProcess` (the
 `findAndReadNewProfile` (locates the date-stamped `newprofile.*.json` since
 its exact name isn't predictable ahead of a run).
 
+## `src/crypto.js`
+
+### `sha1Hex(value) -> string`
+Sha1 hex digest of a value. Extracted as a one-function shared module once
+a second caller needed it (`nightscoutClient.js`, below) — both the
+`nightscout-autotune` CLI's `NS_TOKEN`/`NS_API_SECRET` env vars
+(`jobRunner.js`) and Nightscout's own `api-secret` HTTP header
+(`nightscoutClient.js`) expect this same sha1-hex form of a credential,
+never the plain value.
+
+## `src/nightscoutClient.js`
+
+### `NightscoutError`
+Thrown when Nightscout can't be reached or returns a non-2xx response.
+Route handlers map it to a `502` (upstream problem) rather than a `500`.
+
+### `listProfileNames(config, fetchFn?) -> Promise<string[]>`
+The one piece of direct Nightscout HTTP client code in the service —
+everything else (analysis, staging) goes through the bundled oref0 CLI
+tools, but there's no CLI subcommand for "list profile names." Calls
+`GET /api/v1/profile.json?count=1` with an `api-secret` header set to the
+sha1 hex of `config.nsToken ?? config.nsApiSecret` (reusing the exact auth
+convention already verified to work for the CLI, rather than introducing
+Nightscout's separate `?token=` query-param convention untested). Returns
+the alphabetically-sorted keys of the latest document's `store` object, or
+`[]` if Nightscout has no profile document at all. `fetchFn` defaults to
+the global `fetch`; tests inject a fake.
+
+## `src/routes/profiles.js`
+
+### `profilesRouter(config, fetchFn?) -> Router`
+Builds `GET /profiles` (mounted under `/v1`), backing FR3's "select a
+current profile to tune from (fetched live from Nightscout)" dropdown.
+Responds `200 {profiles: string[]}`, or `502 {error}` on a
+`NightscoutError`. Unlike `analysesRouter`'s handlers, this one is `async`
+(it awaits `listProfileNames`'s HTTP call) — Express 4 does **not**
+forward a rejected promise from an async handler to error-handling
+middleware automatically, so every branch inside is caught explicitly
+(including a catch-all `500` for anything unexpected) rather than
+re-thrown.
+
 ## `src/middleware/auth.js`
 
 ### `requireApiKey(expectedKey) -> RequestHandler`
@@ -213,12 +254,13 @@ not double-encoded strings. Every other column passes through unchanged.
 Builds (but does not start) the full Express application: JSON body
 parsing, `pino-http` request logging, the unauthenticated `/healthz`
 route, and an `/v1/*` router gated by `requireApiKey(config.apiKey)` with
-`analysesRouter` mounted inside it. Kept separate from `index.js`'s
-`listen()` call specifically so tests can construct an app with an injected
-config/db and exercise it with real HTTP requests against an ephemeral
-port, without needing a full process start/`loadConfig()`/`openDb()` cycle.
-`options.spawnFn`, if given, is threaded down to `analysesRouter` — test-only,
-production callers omit it.
+`analysesRouter` and `profilesRouter` mounted inside it. Kept separate from
+`index.js`'s `listen()` call specifically so tests can construct an app
+with an injected config/db and exercise it with real HTTP requests against
+an ephemeral port, without needing a full process
+start/`loadConfig()`/`openDb()` cycle. `options.spawnFn`/`options.fetchFn`,
+if given, are threaded down to `analysesRouter`/`profilesRouter` —
+test-only, production callers omit them.
 
 ## `src/index.js`
 
@@ -231,11 +273,16 @@ tested directly (it's wiring, not logic) — its pieces (`loadConfig`,
 
 ---
 
-*Phase 1 (this doc's `jobRunner.js` and `routes/analyses.js` sections) is
-done: the job runner and `POST`/`GET /v1/analyses` handlers, matching
+*Phase 1 (`jobRunner.js`, `routes/analyses.js`) is done: the job runner and
+`POST`/`GET /v1/analyses` handlers, matching
 [design-profile-tuning.md §9](../design-profile-tuning.md)'s "Microservice
-core (FR2) ... POST/GET /v1/analyses only" scope. Phase 3 adds
-`/v1/analyses/{id}/stage` (wrapping `oref0-upload-profile`) alongside the
-frontend staging UI it pairs with. Phase 4 adds the nightly `node-cron`
-scheduler and `GET /v1/profiles`. Each addition gets its own section above
-in the same PR that introduces it.*
+core (FR2) ... POST/GET /v1/analyses only" scope. Phase 2
+(`nightscoutClient.js`, `routes/profiles.js`) is also done: `GET
+/v1/profiles`, added alongside the frontend read path since FR3's profile
+dropdown needs it — a small deviation from the original "Phase 4 adds ...
+GET /v1/profiles" note below, made because building the frontend without
+it would ship an FR3 that can't actually satisfy its own acceptance
+criterion. Phase 3 adds `/v1/analyses/{id}/stage` (wrapping
+`oref0-upload-profile`) alongside the frontend staging UI it pairs with.
+Phase 4 adds the nightly `node-cron` scheduler. Each addition gets its own
+section above in the same PR that introduces it.*

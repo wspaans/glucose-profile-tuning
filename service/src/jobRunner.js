@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
-import { createHash } from "node:crypto";
 import { mkdir, readdir, readFile } from "node:fs/promises";
 import path from "node:path";
+import { sha1Hex } from "./crypto.js";
 import { logger } from "./logger.js";
 import { createRun, hasActiveRun, markDone, markFailed, markRunning } from "./db.js";
 
@@ -119,10 +119,6 @@ function buildEnv(config, params, jobDir) {
   if (params.insulinType) env.INSULIN_TYPE = params.insulinType;
   if (params.min5mCarbImpact != null) env.MIN_5MIN_CARBIMPACT = String(params.min5mCarbImpact);
   return env;
-}
-
-function sha1Hex(value) {
-  return createHash("sha1").update(value, "utf8").digest("hex");
 }
 
 /**
