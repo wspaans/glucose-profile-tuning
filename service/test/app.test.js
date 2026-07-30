@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createApp } from "../src/app.js";
+import { openDb } from "../src/db.js";
 
 const TEST_CONFIG = { port: 0, apiKey: "test-key", nsHost: "https://ns.example.com" };
 
 /** Starts the app on an ephemeral port and returns its base URL + a teardown function. */
 async function startTestServer() {
-  const app = createApp(TEST_CONFIG);
+  const app = createApp(TEST_CONFIG, openDb(":memory:"));
   const server = await new Promise((resolve) => {
     const s = app.listen(0, () => resolve(s));
   });

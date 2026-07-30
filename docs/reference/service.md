@@ -108,6 +108,49 @@ final merged profile that was actually sent to Nightscout, whether
 `--switch` was used, and the per-slot accept/reject/custom decisions (for
 FR7's audit trail).
 
+## `src/jobRunner.js`
+
+Wraps the `nightscout-autotune` CLI (baked into the base image, see
+[design-profile-tuning.md §1](../design-profile-tuning.md)) as a background
+job. The exact env-var contract used here (mandatory vars, boolean string
+format, sha1-hashed credentials, output file layout) was verified against
+the tool's own source
+(`github.com/houthacker/nightscout-autotune`'s `bin/app.sh` +
+`package.json`), not assumed — see the inline comments on `buildEnv` and
+`readResults` for the specifics and where each was confirmed.
+
+### `ConflictError`
+Thrown by `startAnalysis` when a run is already `pending`/`running`. Route
+handlers catch this and respond `409`.
+
+### `startAnalysis(db, config, params, spawnFn?) -> string`
+Inserts a `pending` row (via `createRun`) and returns its id **synchronously**,
+then runs `runJob` in the background without awaiting it — matching the
+documented contract that `POST /v1/analyses` returns immediately while the
+CLI run happens asynchronously. Throws `ConflictError` (before inserting
+anything) if `hasActiveRun` is already true. `spawnFn` defaults to the real
+`child_process.spawn`; tests inject a fake to avoid spawning a real process.
+
+### `runJob(db, config, id, jobDir, params, spawnFn?) -> Promise<void>`
+Does the actual work `startAnalysis` kicks off: marks the row `running`,
+creates `jobDir`, spawns `nightscout-autotune` with the built env, and on a
+clean exit reads `profile.json` / `newprofile.<date>.json` /
+`autotune_recommendations.log` out of `<jobDir>/autotune/` and calls
+`markDone`. Any failure along the way (spawn error, non-zero exit, missing/
+unparseable output files) is caught and turned into `markFailed` with a
+short reason — this function never throws. Exported separately from
+`startAnalysis` so tests can `await` one run to completion instead of racing
+the fire-and-forget call inside `startAnalysis`.
+
+Internal-only helpers (not exported): `buildEnv` (builds the child's env —
+`NS_HOST`/`AUTOTUNE_DAYS`/`UAM_AS_BASAL` always set, `NS_TOKEN`/
+`NS_API_SECRET` sha1-hashed, everything else omitted when not provided so
+the CLI's own defaults apply), `sha1Hex`, `runAutotuneProcess` (the
+`spawn` → `Promise` adapter, resolves on exit 0 / rejects with the last
+4000 chars of combined stdout+stderr otherwise), `readResults` and
+`findAndReadNewProfile` (locates the date-stamped `newprofile.*.json` since
+its exact name isn't predictable ahead of a run).
+
 ## `src/middleware/auth.js`
 
 ### `requireApiKey(expectedKey) -> RequestHandler`
@@ -128,16 +171,54 @@ Builds the `GET /healthz` route — unauthenticated by design (Docker's own
 `HEALTHCHECK` and the frontend's connectivity check both need to reach it
 without the API key). Responds `200 {"status": "ok"}`.
 
+## `src/routes/analyses.js`
+
+The FR2 job API — trigger a run, poll its status, list history. Mounted
+under `/v1` in `app.js`, so every route here requires the bearer API key.
+
+### `analysesRouter(db, config, spawnFn?) -> Router`
+Builds `POST /analyses`, `GET /analyses/:id`, and `GET /analyses`.
+`POST` validates the body (`parseAnalysisRequest`), then calls
+`startAnalysis` with `triggerType` hardcoded to `"manual"` — this HTTP
+endpoint can never be used to create a `nightly` row; those are created
+in-process by the (not yet implemented) scheduler, per
+[design-profile-tuning.md §3.4](../design-profile-tuning.md). Responds `202
+{id, status: "pending"}` on success, `400` on a validation failure, `409` if
+`startAnalysis` throws `ConflictError`. `GET /analyses/:id` 404s on an
+unknown id. `GET /analyses` supports `?trigger=manual|nightly` and
+`?limit=` query params (backing FR7/FR9's history views), 400ing on an
+invalid value for either. `spawnFn` is threaded through to `startAnalysis`
+purely for test injection.
+
+### `parseAnalysisRequest(body) -> {ok, value | error}`
+Pure validation function for the `POST /analyses` body: `days` must be a
+positive integer, `uamAsBasal` a boolean (defaults `false` if omitted), the
+optional tuning overrides type-checked, and `autosensMin` (if both are
+given) must not exceed `autosensMax`. Note the request body uses the same
+camelCase field names as `NewRunParams` in `db.js` (`profileName`,
+`autosensMin`, …), not the snake_case shown in the design doc's illustrative
+JSON example — kept consistent with the rest of the JS codebase rather than
+matching that example literally.
+
+### `serializeRun(row) -> object`
+Converts a raw `analysis_runs` row into its HTTP JSON shape: the four
+`*_json` TEXT columns (`current_profile_json`, `proposed_profile_json`,
+`staged_profile_json`, `staging_decisions_json`) are parsed and returned
+under their un-suffixed names (`current_profile`, …) as real JSON values,
+not double-encoded strings. Every other column passes through unchanged.
+
 ## `src/app.js`
 
-### `createApp(config) -> Express`
+### `createApp(config, db, options?) -> Express`
 Builds (but does not start) the full Express application: JSON body
 parsing, `pino-http` request logging, the unauthenticated `/healthz`
-route, and an `/v1/*` router gated by `requireApiKey(config.apiKey)`. Kept
-separate from `index.js`'s `listen()` call specifically so tests can
-construct an app with an injected config and exercise it with real HTTP
-requests against an ephemeral port, without needing a full process
-start/`loadConfig()`/`openDb()` cycle.
+route, and an `/v1/*` router gated by `requireApiKey(config.apiKey)` with
+`analysesRouter` mounted inside it. Kept separate from `index.js`'s
+`listen()` call specifically so tests can construct an app with an injected
+config/db and exercise it with real HTTP requests against an ephemeral
+port, without needing a full process start/`loadConfig()`/`openDb()` cycle.
+`options.spawnFn`, if given, is threaded down to `analysesRouter` — test-only,
+production callers omit it.
 
 ## `src/index.js`
 
@@ -150,8 +231,11 @@ tested directly (it's wiring, not logic) — its pieces (`loadConfig`,
 
 ---
 
-*Phase 1 will add: the job runner (`spawn`-based execution of
-`nightscout-autotune`), the `/v1/analyses` route handlers, and
-`/v1/analyses/{id}/stage` wrapping `oref0-upload-profile`. Phase 4 adds the
-nightly `node-cron` scheduler. Each addition gets its own section above
+*Phase 1 (this doc's `jobRunner.js` and `routes/analyses.js` sections) is
+done: the job runner and `POST`/`GET /v1/analyses` handlers, matching
+[design-profile-tuning.md §9](../design-profile-tuning.md)'s "Microservice
+core (FR2) ... POST/GET /v1/analyses only" scope. Phase 3 adds
+`/v1/analyses/{id}/stage` (wrapping `oref0-upload-profile`) alongside the
+frontend staging UI it pairs with. Phase 4 adds the nightly `node-cron`
+scheduler and `GET /v1/profiles`. Each addition gets its own section above
 in the same PR that introduces it.*

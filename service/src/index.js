@@ -19,8 +19,8 @@ function main() {
     "starting autotune-service"
   );
 
-  openDb(config.dbPath);
-  const app = createApp(config);
+  const db = openDb(config.dbPath);
+  const app = createApp(config, db);
 
   app.listen(config.port, () => {
     logger.info({ port: config.port }, "autotune-service listening");
