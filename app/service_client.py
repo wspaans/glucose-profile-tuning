@@ -129,6 +129,50 @@ def list_profiles() -> list[dict]:
     return response.json()["profiles"]
 
 
+def list_analyses(*, trigger: str | None = None, limit: int | None = None) -> list[dict]:
+    """Haal de analysegeschiedenis op (`GET /v1/analyses`, backt FR7 en FR9).
+
+    Beide pagina's die geschiedenis tonen (pages/3_Nachtelijke_Runs.py met
+    `trigger="nightly"`, pages/4_Geschiedenis.py zonder filter) lezen
+    dezelfde `analysis_runs`-tabel via dit ene endpoint — elk element heeft
+    dezelfde vorm als `get_analysis()`'s enkele run (zie
+    service/src/routes/analyses.js#serializeRun), inclusief `staged_at`/
+    `switched`/`staging_decisions` voor FR7's audit-trail-weergave.
+
+    Args:
+        trigger: `"manual"` of `"nightly"` om te filteren; weggelaten
+            betekent alle triggers.
+        limit: maximum aantal rijen; weggelaten laat de service's eigen
+            default (50) gelden.
+
+    Returns:
+        Nieuwste eerst (service-side gesorteerd op `requested_at DESC`).
+
+    Raises:
+        AutotuneServiceError: bij ontbrekende configuratie, een netwerkfout,
+            of een niet-200 respons (bv. 400 bij een ongeldige
+            `trigger`-waarde).
+    """
+    params: dict[str, object] = {}
+    if trigger is not None:
+        params["trigger"] = trigger
+    if limit is not None:
+        params["limit"] = limit
+
+    url = f"{_base_url()}/v1/analyses"
+    try:
+        response = requests.get(url, headers=_headers(), params=params, timeout=_TIMEOUT_SECONDS)
+    except requests.RequestException as exc:
+        raise AutotuneServiceError(f"Kon analysegeschiedenis niet ophalen: {exc}") from exc
+
+    if response.status_code != 200:
+        raise AutotuneServiceError(
+            f"Onverwachte respons van autotune-service ({response.status_code}) "
+            f"bij het ophalen van de analysegeschiedenis: {response.text}"
+        )
+    return response.json()
+
+
 def start_analysis(
     days: int,
     *,

@@ -93,6 +93,17 @@ actually happened. Raises `AutotuneServiceError` with a specific message
 on a `409` (the run isn't `done` yet), or on a `400`/`502`/network
 failure.
 
+### `list_analyses(*, trigger=None, limit=None) -> list[dict]`
+Calls `GET /v1/analyses?trigger=&limit=`, backing both FR9's nightly-runs
+page (`trigger="nightly"`) and FR7's full history page (no filter, higher
+limit) — both read the same `analysis_runs` table through this one
+function. `trigger`/`limit` are omitted from the query params entirely
+when `None`, rather than sent as literal `"None"` strings. Each element has
+the same shape as `get_analysis()`'s single run (snake_case keys,
+`staged_at`/`switched`/`staging_decisions` included), newest-first
+(service-side sorted). Raises `AutotuneServiceError` on a non-`200`
+response (e.g. `400` for an invalid `trigger` value) or network failure.
+
 ## `profile_compare.py`
 
 Pure comparison functions backing FR4's "every changed value is visually
@@ -326,6 +337,52 @@ Smoke- and behavior-tested in `tests/test_page_overzicht_resultaat.py`
 staging success/failure, `switch` pass-through) using the same
 session-state-injection technique the probe verified.
 
+## `pages/3_Nachtelijke_Runs.py` (FR9)
+
+Module-level script, no importable functions — smoke-tested in
+`tests/test_page_nachtelijke_runs.py`.
+
+Calls `list_analyses(trigger="nightly")` and renders each run, newest
+first, in its own bordered container (`st.container(border=True)`): a
+date/status line (`st.markdown`), a caption with the day count and (once
+staged) the staging time plus whether it was activated, and per status —
+`done` shows a "Bekijken" button that sets
+`st.session_state["current_job_id"]` and calls
+`st.switch_page("pages/2_Overzicht_Resultaat.py")` (the same handoff
+mechanism page 1 uses for a manual run — page 2 doesn't distinguish where
+the id came from); `failed` shows `error_message` inline via `st.error`
+rather than requiring a click-through, satisfying FR9's "when the analysis
+failed a reason for failure must be shown" acceptance criterion directly
+on this list; `pending`/`running` shows a "Loopt nog..." caption instead of
+a button (page 2 would just bounce it back with an info message, since it
+requires `status == "done"`). A `list_analyses` failure degrades to a
+single `st.error`, same pattern as the other pages.
+
+## `pages/4_Geschiedenis.py` (FR7)
+
+Module-level script, no importable functions — smoke-tested in
+`tests/test_page_geschiedenis.py`.
+
+This *is* the audit trail — no separate storage, since every run and every
+staging decision is already a row in `analysis_runs`
+(`staged_at`/`switched`/`staging_decisions_json`). Calls
+`list_analyses(limit=200)` (both triggers, no server-side filter — filtering
+happens client-side below so switching a filter doesn't re-fetch), then two
+`st.multiselect` widgets (trigger, status; both default to "everything")
+narrow the list. Matching rows render as `st.dataframe` columns *Datum,
+Trigger, Status, Dagen, Staged* — `Staged` is `"—"` (never staged),
+`"Staged"`, or `"Staged + geactiveerd"` (`switched` true), covering FR7's
+"what was accepted vs. rejected" at the run level (per-slot decisions live
+in `staging_decisions` but aren't unpacked into this table — that detail is
+one click away). Below the table, a single `st.selectbox` (keyed by a
+`"{datum} — {trigger} ({status})"` label built from the already-filtered
+rows) plus a "Bekijken" button hand off to page 2 the same way page 3 does.
+A selectbox-plus-button was chosen over a per-row button (page 3's
+approach) since this list can hold up to 200 rows — one button per row
+doesn't scale the same way a short nightly-only list does. An empty result
+(no runs at all, or a filter combination matching nothing) shows
+`st.info` rather than an empty table.
+
 ---
 
 *Phase 1/2 (`list_profiles`/`start_analysis`/`get_analysis` in
@@ -336,6 +393,11 @@ added by user edit) — `list_profiles()` grew from returning bare names to
 full profile detail, and `_render_profile_preview` renders it live as the
 dropdown selection changes. Phase 3 (`stage_analysis` above,
 `merge_profile.py`, page 2's staging section) is also done — FR5, FR6,
-FR8. Phase 4 adds the nightly-runs and history pages, per
-[design-profile-tuning.md §9](../design-profile-tuning.md). Each addition
-gets its own section above in the same PR that introduces it.*
+FR8. Phase 4 (`list_analyses` above, `pages/3_Nachtelijke_Runs.py`,
+`pages/4_Geschiedenis.py`) is also done — FR9 and FR7, completing every
+functional requirement in
+[design-profile-tuning.md §9](../design-profile-tuning.md)'s phase plan.
+Both new pages reuse the `st.session_state["current_job_id"]` +
+`st.switch_page("pages/2_Overzicht_Resultaat.py")` handoff pattern page 1
+established, rather than inventing a second navigation mechanism. Each
+addition gets its own section above in the same PR that introduces it.*

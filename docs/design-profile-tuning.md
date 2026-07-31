@@ -4,9 +4,18 @@ Status: **final — user reviewed**
 Requirements: [requirements-profile-tuning.md](requirements-profile-tuning.md) (FR1–FR9, NFR1–NFR5)
 Related: [design-reporting.md](design-reporting.md) (same conventions, separate app)
 
-This is a design spec, not code. Nothing here has been implemented yet —
-implementation starts after this doc is reviewed/approved, one phase at a
+This is a design spec, not code. Implementation proceeds one phase at a
 time, each shipped through its own CI/CD pipeline (§8).
+
+**Implementation status (2026-07-31):** all five phases in §9's plan are
+now built (scaffold through nightly scheduler + audit trail, i.e. every FR
+in [requirements-profile-tuning.md](requirements-profile-tuning.md) except
+whatever §10's still-open items below cover). Per-function detail lives in
+[docs/reference/service.md](reference/service.md) and
+[docs/reference/app.md](reference/app.md) — both kept current per-PR — not
+duplicated here; this doc stays the design rationale, corrected in place
+where implementation proved an original assumption wrong (see the inline
+"Resolved"/"Bugfix" notes throughout).
 
 ## 1. FR1 recap — infra decision (already executed)
 
