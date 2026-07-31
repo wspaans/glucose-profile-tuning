@@ -19,12 +19,21 @@ async function startTestServer(fetchFn) {
   return { baseUrl: `http://127.0.0.1:${port}`, close: () => new Promise((r) => server.close(r)) };
 }
 
-test("GET /v1/profiles returns the profile names on success", async () => {
-  const { baseUrl, close } = await startTestServer(fakeFetch({ body: [{ store: { Default: {}, Winter: {} } }] }));
+test("GET /v1/profiles returns name + detail for each profile on success", async () => {
+  const profile = { dia: 5, units: "mmol", basal: [{ time: "00:00", value: 0.25 }], sens: [], carbratio: [] };
+  const { baseUrl, close } = await startTestServer(
+    fakeFetch({ body: [{ store: { Default: profile, Winter: profile } }] })
+  );
   try {
     const res = await fetch(`${baseUrl}/v1/profiles`, { headers: AUTH_HEADERS });
     assert.equal(res.status, 200);
-    assert.deepEqual(await res.json(), { profiles: ["Default", "Winter"] });
+    const body = await res.json();
+    assert.deepEqual(
+      body.profiles.map((p) => p.name),
+      ["Default", "Winter"]
+    );
+    assert.equal(body.profiles[0].dia, 5);
+    assert.deepEqual(body.profiles[0].basal, [{ time: "00:00", value: 0.25 }]);
   } finally {
     await close();
   }

@@ -61,25 +61,69 @@ def _poll(job_id: str) -> None:
     st.rerun()
 
 
+def _render_profile_preview(profile: dict) -> None:
+    """Live preview van het gekozen profiel, direct onder de dropdown.
+
+    Buiten het formulier gehouden (zie `_render_form`'s docstring) zodat
+    wisselen van profiel meteen deze preview bijwerkt, zonder op de
+    formulier-submit te hoeven wachten.
+    """
+    dia = profile.get("dia", "?")
+    units = profile.get("units", "?")
+    st.caption(f"DIA: {dia} uur · eenheid: {units}")
+
+    value_column = st.column_config.NumberColumn("Waarde", format="%.3f")
+    time_column = st.column_config.TextColumn("Tijd")
+    col1, col2, col3 = st.columns(3)
+    with col1:
+        st.caption("Basaal (U/uur)")
+        st.dataframe(
+            profile.get("basal") or [],
+            column_config={"time": time_column, "value": value_column},
+            column_order=["time", "value"],
+            hide_index=True,
+        )
+    with col2:
+        st.caption(f"ISF ({units})")
+        st.dataframe(
+            profile.get("sens") or [],
+            column_config={"time": time_column, "value": value_column},
+            column_order=["time", "value"],
+            hide_index=True,
+        )
+    with col3:
+        st.caption("Koolhydraatratio (g/U)")
+        st.dataframe(
+            profile.get("carbratio") or [],
+            column_config={"time": time_column, "value": value_column},
+            column_order=["time", "value"],
+            hide_index=True,
+        )
+
+
 def _render_form() -> None:
     try:
-        profile_options = list_profiles()
+        profiles = list_profiles()
     except AutotuneServiceError as exc:
         st.error(f"Kon Nightscout-profielen niet ophalen: {exc}")
-        profile_options = []
+        profiles = []
+    profiles_by_name = {p["name"]: p for p in profiles}
+
+    # The profile dropdown (+ its preview) is deliberately rendered *outside*
+    # `st.form` below: a form only reruns on submit, so a selectbox inside it
+    # couldn't drive a live preview — see developing-with-streamlit's guidance
+    # on forms not fitting "inputs that depend on each other."
+    profile_name = None
+    if profiles_by_name:
+        profile_choice = st.selectbox("Huidig profiel om vanuit te tunen", ["(standaardprofiel)", *profiles_by_name])
+        if profile_choice != "(standaardprofiel)":
+            profile_name = profile_choice
+            _render_profile_preview(profiles_by_name[profile_choice])
+    else:
+        st.caption("Geen profielen opgehaald uit Nightscout — het standaardprofiel wordt gebruikt.")
 
     with st.form("nieuwe_analyse"):
         days = st.number_input("Aantal dagen historie", min_value=1, max_value=60, value=7, step=1)
-
-        profile_name = None
-        if profile_options:
-            profile_choice = st.selectbox(
-                "Huidig profiel om vanuit te tunen", ["(standaardprofiel)", *profile_options]
-            )
-            profile_name = None if profile_choice == "(standaardprofiel)" else profile_choice
-        else:
-            st.caption("Geen profielen opgehaald uit Nightscout — het standaardprofiel wordt gebruikt.")
-
         uam_as_basal = st.checkbox("UAM als basal classificeren", value=False)
 
         with st.expander("Geavanceerde opties"):

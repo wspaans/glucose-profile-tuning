@@ -33,8 +33,26 @@ def _run(monkeypatch, *, job_id=None):
     return at
 
 
+DEFAULT_PROFILE = {
+    "name": "Default",
+    "dia": 5,
+    "units": "mmol",
+    "basal": [{"time": "00:00", "value": 0.25}],
+    "sens": [{"time": "00:00", "value": 3.0}],
+    "carbratio": [{"time": "00:00", "value": 10}],
+}
+WINTER_PROFILE = {
+    "name": "Winter",
+    "dia": 6,
+    "units": "mmol",
+    "basal": [{"time": "00:00", "value": 0.30}],
+    "sens": [{"time": "00:00", "value": 3.2}],
+    "carbratio": [{"time": "00:00", "value": 9}],
+}
+
+
 def test_form_renders_with_profile_options(monkeypatch):
-    monkeypatch.setattr(service_client, "list_profiles", lambda: ["Default", "Winter"])
+    monkeypatch.setattr(service_client, "list_profiles", lambda: [DEFAULT_PROFILE, WINTER_PROFILE])
 
     at = _run(monkeypatch)
 
@@ -42,6 +60,21 @@ def test_form_renders_with_profile_options(monkeypatch):
     assert [s.label for s in at.selectbox] == ["Huidig profiel om vanuit te tunen", "Insulinetype"]
     assert "Default" in at.selectbox[0].options
     assert any(b.label == "Analyse starten" for b in at.button)
+    # Default selection is "(standaardprofiel)" — no preview shown yet.
+    assert len(at.dataframe) == 0
+
+
+def test_selecting_a_profile_shows_its_own_details_immediately(monkeypatch):
+    monkeypatch.setattr(service_client, "list_profiles", lambda: [DEFAULT_PROFILE, WINTER_PROFILE])
+
+    at = _run(monkeypatch)
+    at.selectbox[0].set_value("Winter").run()
+
+    assert not at.exception
+    assert any("6 uur" in c.value for c in at.caption)  # Winter's dia, not Default's
+    assert len(at.dataframe) == 3  # basal, ISF, carb ratio
+    basal_rows = at.dataframe[0].value.to_dict("records")
+    assert basal_rows[0]["value"] == 0.30  # Winter's basal, not Default's 0.25
 
 
 def test_form_still_renders_when_profile_fetch_fails(monkeypatch):
