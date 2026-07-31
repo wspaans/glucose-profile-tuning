@@ -168,6 +168,36 @@ recommendation against itself. The real untouched starting profile is
 `compare_carb_ratio` for a second, related bug this same investigation
 caught.
 
+## `src/scheduler.js`
+
+Registers FR9's unattended nightly trigger. Verified against `node-cron`
+v4's actual documented API (`cron.schedule(expression, task, options)`,
+`options.timezone`), not assumed — see [nodecron.com](https://nodecron.com).
+
+### `runNightlyJob(db, config, spawnFn?) -> string | undefined`
+Starts one nightly run via the same `startAnalysis` path
+`POST /v1/analyses` uses, but with `triggerType: "nightly"`,
+`profileName` omitted (always tunes from whatever's currently active in
+Nightscout — correct for an unattended run), and `days` from
+`config.nightlyAutotuneDays`. Returns the new run's id, or `undefined` if
+skipped. A `ConflictError` (a manual run still in flight at 04:00) is
+caught and logged (`nightly.skipped`) rather than thrown — this runs from a
+cron tick, which has nothing to catch/report an exception to, and skipping
+one night is the documented, acceptable outcome rather than crashing the
+process.
+
+### `scheduleNightlyRun(db, config, spawnFn?, cronFn?) -> object | undefined`
+Registers `runNightlyJob` on a `"0 4 * * *"` (04:00) cron expression with
+`timezone: "Europe/Amsterdam"`, unless `config.nightlyEnabled` is `false`
+(the case in tests, and any environment where an unattended write-capable
+job shouldn't fire), in which case it logs `nightly.disabled` and returns
+`undefined` without registering anything. Returns the `node-cron` task
+object (`.stop()`, etc.) otherwise. `cronFn` defaults to a closure around
+the real `cron.schedule` — wrapped rather than passed directly so a test
+double never has to replicate `node-cron`'s own method-call `this`-binding.
+Called once from `index.js#main()`, after `createApp` and before
+`app.listen`.
+
 ## `src/crypto.js`
 
 ### `sha1Hex(value) -> string`
@@ -289,7 +319,7 @@ Builds `POST /analyses`, `GET /analyses/:id`, `GET /analyses`, and
 `POST /analyses` validates the body (`parseAnalysisRequest`), then calls
 `startAnalysis` with `triggerType` hardcoded to `"manual"` — this HTTP
 endpoint can never be used to create a `nightly` row; those are created
-in-process by the (not yet implemented) scheduler, per
+in-process by `scheduler.js#runNightlyJob`, per
 [design-profile-tuning.md §3.4](../design-profile-tuning.md). Responds `202
 {id, status: "pending"}` on success, `400` on a validation failure, `409` if
 `startAnalysis` throws `ConflictError`. `GET /analyses/:id` 404s on an
@@ -360,9 +390,10 @@ test-only, production callers omit them.
 ### `main()`
 The process entrypoint: loads config (crashes loudly per
 `loadConfig`'s contract if misconfigured), opens the database, builds the
-app via `createApp`, and starts listening on `config.port`. Not unit
+app via `createApp`, registers the FR9 nightly scheduler via
+`scheduleNightlyRun`, and starts listening on `config.port`. Not unit
 tested directly (it's wiring, not logic) — its pieces (`loadConfig`,
-`openDb`, `createApp`) are each tested independently.
+`openDb`, `createApp`, `scheduleNightlyRun`) are each tested independently.
 
 ---
 
@@ -383,6 +414,12 @@ frontend's profile dropdown grew a live preview of the selected profile
 list. Phase 3 (`stageRunner.js`, `routes/analyses.js`'s `POST /:id/stage`)
 is also done: staging wraps `oref0-upload-profile` alongside the frontend
 staging UI it pairs with (`app/pages/2_Overzicht_Resultaat.py`,
-`app/merge_profile.py`). Phase 4 adds the nightly `node-cron` scheduler.
-Each addition gets its own section above in the same PR that introduces
-it.*
+`app/merge_profile.py`). Phase 4 (`scheduler.js`) is also done: the FR9
+nightly trigger, registered from `index.js#main()` and gated by
+`config.nightlyEnabled`/`NIGHTLY_ENABLED` — the config fields themselves
+(`nightlyAutotuneDays`, `nightlyEnabled`) were actually added back in
+Phase 1, ahead of the feature that reads them, so no `config.js` change was
+needed this phase. `GET /v1/analyses?trigger=&limit=`, which Phase 4's
+frontend pages (`3_Nachtelijke_Runs.py`, `4_Geschiedenis.py`) consume, was
+likewise already built in Phase 3. Each addition gets its own section above
+in the same PR that introduces it.*

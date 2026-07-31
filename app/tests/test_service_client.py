@@ -105,6 +105,51 @@ def test_list_profiles_raises_on_request_exception(monkeypatch):
         sc.list_profiles()
 
 
+def test_list_analyses_returns_the_runs_newest_first(monkeypatch):
+    _configure(monkeypatch)
+    runs = [{"id": "run-2", "status": "done"}, {"id": "run-1", "status": "failed"}]
+    monkeypatch.setattr(sc.requests, "get", lambda *a, **k: FakeResponse(runs))
+    assert sc.list_analyses() == runs
+
+
+def test_list_analyses_omits_unset_filters(monkeypatch):
+    _configure(monkeypatch)
+    fn = _recording(FakeResponse([]))
+    monkeypatch.setattr(sc.requests, "get", fn)
+
+    sc.list_analyses()
+
+    assert fn.calls[0]["kwargs"]["params"] == {}
+
+
+def test_list_analyses_passes_trigger_and_limit_through_as_query_params(monkeypatch):
+    _configure(monkeypatch)
+    fn = _recording(FakeResponse([]))
+    monkeypatch.setattr(sc.requests, "get", fn)
+
+    sc.list_analyses(trigger="nightly", limit=5)
+
+    assert fn.calls[0]["kwargs"]["params"] == {"trigger": "nightly", "limit": 5}
+
+
+def test_list_analyses_raises_on_non_200(monkeypatch):
+    _configure(monkeypatch)
+    monkeypatch.setattr(sc.requests, "get", lambda *a, **k: FakeResponse({"error": "bad trigger"}, status_code=400))
+    with pytest.raises(sc.AutotuneServiceError):
+        sc.list_analyses(trigger="invalid")
+
+
+def test_list_analyses_raises_on_request_exception(monkeypatch):
+    _configure(monkeypatch)
+
+    def raise_error(*_a, **_k):
+        raise sc.requests.RequestException("boom")
+
+    monkeypatch.setattr(sc.requests, "get", raise_error)
+    with pytest.raises(sc.AutotuneServiceError):
+        sc.list_analyses()
+
+
 def test_start_analysis_returns_id_and_sends_camel_case_body(monkeypatch):
     _configure(monkeypatch)
     fn = _recording(FakeResponse({"id": "run-1", "status": "pending"}, status_code=202))
