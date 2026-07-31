@@ -1,20 +1,25 @@
 import { Router } from "express";
-import { getRun, listRuns } from "../db.js";
+import { getRun, listRuns, markStaged } from "../db.js";
 import { ConflictError, startAnalysis } from "../jobRunner.js";
+import { StageError, stageProfile } from "../stageRunner.js";
+import { logger } from "../logger.js";
 
 const VALID_TRIGGER_TYPES = ["manual", "nightly"];
 const NUMERIC_FIELDS = ["autosensMin", "autosensMax", "min5mCarbImpact"];
 
 /**
  * Builds the `/analyses` routes (mounted under the API-key-gated `/v1`
- * router in `app.js`). Backs FR2's job API: trigger a run, poll its status,
- * and list run history (the latter also backs FR7/FR9's history views).
+ * router in `app.js`). Backs FR2's job API (trigger a run, poll its status,
+ * list run history — the latter also backs FR7/FR9's history views) and
+ * FR6's staging endpoint.
  *
  * @param {import("node:sqlite").DatabaseSync} db
  * @param {import("../config.js").Config} config
  * @param {typeof import("node:child_process").spawn} [spawnFn] - threaded
- *   through to `startAnalysis` purely for test injection; production
- *   callers omit it and get the real `child_process.spawn`.
+ *   through to `startAnalysis` and `stageProfile` purely for test
+ *   injection; production callers omit it and get the real
+ *   `child_process.spawn`. Both spawn different binaries (`nightscout-autotune`
+ *   vs `oref0-upload-profile`); a test's fake can branch on the command name.
  * @returns {import("express").Router}
  */
 export function analysesRouter(db, config, spawnFn) {
@@ -65,6 +70,43 @@ export function analysesRouter(db, config, spawnFn) {
 
     const runs = listRuns(db, { triggerType: trigger, limit: parsedLimit });
     res.json(runs.map(serializeRun));
+  });
+
+  router.post("/analyses/:id/stage", async (req, res) => {
+    const run = getRun(db, req.params.id);
+    if (!run) {
+      res.status(404).json({ error: "not found" });
+      return;
+    }
+    if (run.status !== "done") {
+      res.status(409).json({ error: `cannot stage a run with status '${run.status}'` });
+      return;
+    }
+
+    const parsed = parseStageRequest(req.body);
+    if (!parsed.ok) {
+      res.status(400).json({ error: parsed.error });
+      return;
+    }
+
+    try {
+      const output = await stageProfile(config, parsed.value.profile, { switchProfile: parsed.value.switch }, spawnFn);
+      markStaged(db, req.params.id, {
+        stagedProfile: parsed.value.profile,
+        switched: parsed.value.switch,
+        decisions: parsed.value.decisions,
+      });
+      logger.info({ id: req.params.id, switched: parsed.value.switch }, "stage.done");
+      res.json({ id: req.params.id, staged: true, switched: parsed.value.switch, output });
+    } catch (err) {
+      if (err instanceof StageError) {
+        logger.error({ id: req.params.id, error: err.message }, "stage.failed");
+        res.status(502).json({ error: err.message });
+        return;
+      }
+      logger.error({ id: req.params.id, error: err.message }, "stage.unexpected_error");
+      res.status(500).json({ error: "internal error" });
+    }
   });
 
   return router;
@@ -123,6 +165,41 @@ export function parseAnalysisRequest(body) {
       uamAsBasal: uamAsBasal ?? false,
     },
   };
+}
+
+/**
+ * Validates and normalizes a `POST /v1/analyses/{id}/stage` request body.
+ *
+ * `profile` is checked only minimally (has `dia` and a non-empty
+ * `basalprofile`) — enough to catch an obviously-wrong payload before ever
+ * spawning `oref0-upload-profile`, which is worth doing because that script
+ * has a real gap here: given genuinely malformed JSON, it logs "Could not
+ * parse input data" and returns *without* setting a non-zero exit code, so
+ * a malformed profile could otherwise look like a successful no-op stage
+ * rather than the failure it actually is. `decisions` is accepted as
+ * opaque audit data (FR7) — not validated beyond "was one provided."
+ *
+ * @param {unknown} body
+ * @returns {{ ok: true, value: { profile: object, switch: boolean, decisions: unknown } } | { ok: false, error: string }}
+ */
+export function parseStageRequest(body) {
+  if (typeof body !== "object" || body === null) {
+    return { ok: false, error: "request body must be a JSON object" };
+  }
+
+  const { profile, switch: switchProfile, decisions } = body;
+
+  if (typeof profile !== "object" || profile === null) {
+    return { ok: false, error: "profile must be a JSON object" };
+  }
+  if (!profile.dia || !Array.isArray(profile.basalprofile) || profile.basalprofile.length === 0) {
+    return { ok: false, error: "profile is missing dia or a non-empty basalprofile" };
+  }
+  if (switchProfile !== undefined && typeof switchProfile !== "boolean") {
+    return { ok: false, error: "switch must be a boolean" };
+  }
+
+  return { ok: true, value: { profile, switch: switchProfile ?? false, decisions: decisions ?? null } };
 }
 
 /**

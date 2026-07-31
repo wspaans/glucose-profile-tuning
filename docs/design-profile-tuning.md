@@ -138,7 +138,53 @@ All endpoints (except `/healthz`) require `Authorization: Bearer
 - `POST /v1/analyses` — body `{days, profile_name?, autosens_min?, autosens_max?, insulin_type?, min_5m_carb_impact?, uam_as_basal, trigger: "manual"}` → `202 {id, status}` or `409` if one's already running.
 - `GET /v1/analyses/{id}` — full row as JSON (shape above).
 - `GET /v1/analyses?trigger=&limit=` — history list, newest first (backs FR7 and FR9's nightly-runs page).
-- `POST /v1/analyses/{id}/stage` — body `{profile: <merged oref0-shape JSON>, switch: bool, decisions: [...]}` → runs `oref0-upload-profile <tmpfile> $NS_HOST <secret> [--switch]`, updates the row, returns `200` or `502` with the CLI's stderr on failure. **To verify during implementation:** whether `oref0-upload-profile`'s positional `api-secret` argument accepts a token interchangeably (the analyze side supports both `NS_API_SECRET` and `NS_TOKEN`; the upload side's `--help` only documents `api-secret` positionally) — confirm against the installed script's source before wiring this up, rather than assuming.
+- `POST /v1/analyses/{id}/stage` — body `{profile: <merged oref0-shape JSON>, switch: bool, decisions: [...]}` → runs `oref0-upload-profile <tmpfile> $NS_HOST <secret> [--switch]`, updates the row, returns `200` or `502` with the CLI's stderr on failure.
+  **Resolved (verified against `openaps/oref0` v0.7.1's actual
+  `bin/oref0-upload-profile.js` source, not assumed):**
+  - The positional `api-secret` arg *does* accept a token interchangeably
+    with a secret — the script hashes whatever it's given unless it's
+    already exactly 40 chars (a sha1 hex digest) or prefixed `token=`, so
+    passing the same sha1-hashed `NS_TOKEN`/`NS_API_SECRET` already used
+    for `nightscout-autotune` works unchanged, via the same `api-secret`/
+    `API-SECRET` header mechanism.
+  - **The staged profile is always named `"OpenAPS Autosync"`** (hardcoded
+    in oref0 itself), not `"Autotune YYYY-MM-DD"` as originally planned
+    here — the tool fetches Nightscout's *currently active* profile
+    document (`GET /api/v1/profile/current`), replaces (or adds, on the
+    first stage) a sub-profile named exactly `OpenAPS Autosync` inside it,
+    and re-uploads the whole document as a new dated Nightscout document
+    (old one untouched, `_id` stripped so it becomes a new entry). History
+    is still browsable by date via Nightscout's own document timestamps,
+    just not by a distinctive per-run name. This is the standard
+    OpenAPS/oref0 convention, not a bug — decided to accept it as-is
+    (2026-07-31) rather than write our own `POST /api/v1/profile` call to
+    get custom naming, which would reintroduce exactly the
+    Nightscout-profile-format code Phase 0/1 deliberately avoided by
+    reusing this tool. FR7's "reuse Nightscout's own profile history"
+    plan (§4, requirements doc) still holds; just adjust any UI text that
+    assumed a per-run distinctive name.
+  - The tool also requires `bg_targets`/`target_low`/`target_high` data on
+    the profile it's given (throws on some malformed input, though its own
+    validation for this is weak) — `merge_profile()` must pass these
+    through from the current profile unchanged, not just the FR5-editable
+    basal/ISF/carb-ratio/DIA fields, since the user never reviews targets
+    here.
+  - **Resolved (2026-07-31, against a real completed analysis run, not
+    fixtures):** `nightscout-autotune`'s output never sets
+    `isfProfile.units`, confirming the risk above was real — without it,
+    `oref0-upload-profile` would skip its own mg/dL↔mmol conversion and
+    write the raw mg/dL/U value straight into this mmol-configured
+    Nightscout, off by ~18x. Fixed in `app/merge_profile.py#merge_profile`,
+    which always sets `isfProfile.units = "mg/dl"` on the profile handed to
+    this endpoint, regardless of what the user edited — this is what makes
+    `oref0-upload-profile`'s own conversion logic actually fire. See
+    `docs/reference/app.md`'s `merge_profile` entry.
+  - This same real run also surfaced an unrelated but more serious bug in
+    `jobRunner.js#readResults` (it was reading the *recommendation* as
+    `current_profile`, not the actual pump profile) — fixed separately
+    (`fix-current-profile-source`, merged 2026-07-31, see
+    `docs/reference/service.md`'s `runJob` entry) before this staging
+    endpoint was built on top of it.
 - `GET /v1/profiles` — thin passthrough listing NS profile-store names, so the frontend can offer a dropdown instead of a free-text field for FR3's "select a current profile."
 - `GET /healthz` — liveness, no auth required (used by the frontend's connectivity check and Docker's own healthcheck).
 
@@ -198,18 +244,35 @@ isolation).
    error surfaces the service's `error_message` verbatim (FR3 acceptance:
    fail loud, don't hang).
 3. **`pages/2_Overzicht_Resultaat.py`** (FR4 + FR5 + FR6 + FR8) — given a job
-   id: summary cards (ISF/CR pump vs. autotune, `autosens_min`/`max` bounds
-   shown explicitly per FR8), an `st.data_editor` grid — columns *time-slot*
-   (hourly), *huidig profiel*, *voorstel*, *bron* (select: current/suggested/
-   custom), *definitieve waarde* (editable number, step 0.01, disabled unless
-   *bron* = custom) — plus a raw `autotune_recommendations.log` expander for
-   the underlying estimation detail. Rows whose suggested value differs from
-   current by more than a configurable threshold (default: 20% relative or
-   0.1 U/hr absolute, whichever is smaller magnitude) are visually flagged
-   (FR8's "unusually large jump"). A "Stage to Nightscout" section requires
-   an explicit confirmation checkbox before `POST /v1/analyses/{id}/stage`
-   fires (FR8: no silent staging), with a separate "ook direct activeren
-   (Profile Switch)" checkbox controlling `switch`.
+   id: `autosens_min`/`max` bounds shown as a caption (FR8), summary metrics
+   (ISF/CR pump vs. autotune), a raw `autotune_recommendations.log` expander
+   for the underlying estimation detail, then four `st.data_editor` grids
+   (basal, ISF — both per time-slot; carb ratio, DIA — both single-value,
+   see FR4/§4.3's note on why carb ratio isn't a per-hour schedule) with
+   columns *time-slot*, *huidig*, *voorstel*, *grote sprong* (FR8 flag),
+   *bron* (select: Huidig/Voorstel/Aangepast), *definitieve waarde*
+   (editable number, step 0.01).
+   **Built differently than described above, discovered during
+   implementation (2026-07-31):** `st.data_editor`'s `column_config`
+   `disabled` is always column-wide, never per-row, so "definitieve waarde,
+   disabled unless bron = custom" isn't actually buildable in Streamlit.
+   Built instead as a sync mechanism (`_sync_grid_state`, see
+   `docs/reference/app.md`'s page 2 entry): choosing "Huidig"/"Voorstel" in
+   *bron* forces *waarde* to follow; typing directly into *waarde* instead
+   promotes *bron* to "Aangepast". Same functional result (reject/accept/
+   fine-tune), different mechanism — verified against a standalone AppTest
+   probe before being written into the page. Rows whose *decided* value
+   (not the raw proposal — so a rejected row is never flagged, but a wild
+   custom edit is) differs from current by more than a configurable
+   threshold (basal: 20% relative or 0.1 U/hr absolute, whichever is
+   smaller magnitude; other fields: 20% relative only, since the doc's
+   "0.1 U/hr" is basal-specific and there's no equivalent stated for
+   ISF/CR/DIA) are flagged *grote sprong* (FR8). A "Stage to Nightscout"
+   section requires an explicit confirmation checkbox before
+   `POST /v1/analyses/{id}/stage` fires (FR8: no silent staging), with a
+   separate "ook direct activeren (Profile Switch)" checkbox controlling
+   `switch`. Grid state resets per job id, so switching to a different
+   analysis doesn't inherit stale decisions.
 4. **`pages/3_Nachtelijke_Runs.py`** (FR9) — `GET /v1/analyses?trigger=nightly`,
    latest first; failed rows show `error_message` inline; clicking a row
    opens it in the same view as page 2.
@@ -221,13 +284,25 @@ isolation).
 ### 4.3 Merge logic (the one piece of real business logic on this side)
 
 `merge_profile(current, proposed, decisions) -> final_profile` — a pure
-function, unit-tested exactly like `reporting.py`'s style in
-`glucose-dashboard`: for each slot, `decisions[slot]` is
-`"current"`/`"suggested"`/`"custom"` (+ a value when `"custom"`); rejecting a
-slot must leave `current`'s value byte-for-byte in `final_profile`
-(FR5 acceptance criterion). This function, plus the large-jump-flagging
-function, are the only two pieces of logic in this app worth unit tests
-beyond `AppTest` page smoke tests.
+function (`app/merge_profile.py`), unit-tested exactly like `reporting.py`'s
+style in `glucose-dashboard`: for each slot, `decisions[slot]["source"]` is
+`"current"`/`"suggested"`/`"custom"` (+ `"value"`, the decided number);
+rejecting a slot must leave `current`'s value byte-for-byte in
+`final_profile` (FR5 acceptance criterion) — confirmed with an
+AppTest-level end-to-end check, not just the pure-function unit tests, that
+a rejected slot really does survive all the way through to the payload
+`service_client.stage_analysis()` sends. This function, plus the
+large-jump-flagging function (`is_large_jump`), are the only two pieces of
+logic in this app worth unit tests beyond `AppTest` page smoke tests.
+
+`merge_profile` also always sets `isfProfile.units = "mg/dl"` on its
+output, regardless of `decisions` — not part of the original design, added
+once real analysis output showed `current`/`settings/profile.json` never
+sets this field, which would otherwise make `oref0-upload-profile` skip
+its own mg/dL↔mmol conversion (see §3.3's resolved ISF-units item).
+`carb_ratio` and `dia` are merged as single values
+(`profile_compare.py#compare_scalar`), not per-slot schedules — see §3.3's
+note on why `carb_ratio` in particular can't be a per-hour comparison.
 
 ## 5. Nightscout token (NFR2)
 

@@ -81,6 +81,18 @@ service's own API (see `service/src/routes/analyses.js#serializeRun`), not
 something invented on this side. Raises `AutotuneServiceError` on a `404`
 (unknown id) or any other non-`200` response or network failure.
 
+### `stage_analysis(job_id, profile, *, switch=False, decisions=None) -> dict`
+Calls `POST /v1/analyses/{id}/stage` (FR6). Uses a longer timeout (60s)
+than the other calls — `oref0-upload-profile` itself makes a couple of
+Nightscout round-trips server-side, unlike `POST /v1/analyses` which just
+inserts a database row and returns immediately. Returns
+`{"id", "staged", "switched", "output"}` — `output` is the CLI's own
+stdout/stderr tail (e.g. "Profile uploaded to Nightscout" or "Profiles
+match, no upload needed"), shown to the user as confirmation of what
+actually happened. Raises `AutotuneServiceError` with a specific message
+on a `409` (the run isn't `done` yet), or on a `400`/`502`/network
+failure.
+
 ## `profile_compare.py`
 
 Pure comparison functions backing FR4's "every changed value is visually
@@ -131,6 +143,53 @@ what autotune actually recommended.
 ### `compare_dia(current, proposed) -> dict`
 `compare_scalar` over `dia` (DIA has no time schedule).
 
+## `merge_profile.py`
+
+Merge and safety logic backing FR5 (selective accept/reject/adjust) and
+FR8 (large-jump flagging, ISF-unit safety). Pure functions, same testing
+philosophy as `profile_compare.py`.
+
+### `merge_profile(current, _proposed, decisions) -> dict`
+Builds the final profile to stage. Starts from a **deep copy of
+`current`** (never mutates it) and overwrites only
+`basalprofile`/`isfProfile.sensitivities`/`carb_ratio`/`dia` per
+`decisions`; every other field (`bg_targets`, `autosens_min`/`max`,
+`timezone`, …) passes through from `current` unchanged, since the UI never
+lets the user touch them but `oref0-upload-profile` requires them present.
+`decisions` shape: `{"basalprofile": {time: {"source", "value"}},
+"isfProfile": {time: {...}}, "carb_ratio": {"source", "value"}, "dia":
+{"source", "value"}}` — a missing key/time-slot means "unchanged," which
+is FR5's rejection acceptance criterion (current's value survives
+byte-for-byte). `_proposed` is unused (`decisions` already carries the
+actual values the UI resolved) but kept in the signature — `_`-prefixed
+per this project's convention for intentionally-unused parameters (matches
+`_req` in the JS routes) — to match
+[design-profile-tuning.md §4.3](../design-profile-tuning.md)'s
+`merge_profile(current, proposed, decisions)` and stay symmetric with
+`profile_compare.py`'s `compare_*(current, proposed)` functions.
+
+Always sets `isfProfile.units = ISF_UNIT_FOR_UPLOAD` ("mg/dl") regardless
+of `decisions` — a safety fix, not a pass-through. Confirmed against a
+real analysis (2026-07-31, see `compare_isf`'s reference entry) that
+`current`/`settings/profile.json` never sets this field; without it,
+`oref0-upload-profile` skips its own mg/dL↔mmol conversion and would write
+the raw mg/dL/U-scale ISF value straight into a mmol-configured Nightscout,
+unconverted (~18x off). Setting an explicit, non-"mmol" unit string here
+is what makes that conversion actually fire.
+
+### `is_large_jump(current_value, proposed_value, *, relative_threshold=0.20, absolute_threshold=None) -> bool`
+FR8's "unusually large jump" check. Per
+[design-profile-tuning.md §4.2](../design-profile-tuning.md): "20%
+relative or 0.1 U/hr absolute, whichever is smaller magnitude" — the
+*stricter* (smaller) of the two effective thresholds wins, which matters
+most for small current values (a small absolute change is a big relative
+one). That "0.1 U/hr" is explicitly basal-specific in the spec; ISF/carb
+ratio/DIA have no stated absolute threshold, so callers for those fields
+leave `absolute_threshold=None` (relative-only) rather than reusing a
+basal-shaped number that isn't meaningful in their units. Returns `False`
+if either value is `None` (a slot that only exists on one side has no
+meaningful "how big is the jump").
+
 ## `app.py`
 
 ### Module-level script (Streamlit entrypoint, no importable functions)
@@ -179,9 +238,11 @@ Module-level script, no importable functions — smoke-tested the same way
 as page 1, in `tests/test_page_overzicht_resultaat.py`.
 
 Reads `st.session_state["current_job_id"]` (set by page 1); shows an info
-message and stops if unset or if the run isn't `done` yet. Otherwise
-fetches the run and renders, via the shared `_render_scalar`/
-`_render_schedule` helpers: two single-value comparisons as `st.metric`
+message and stops if unset or if the run isn't `done` yet. Otherwise shows
+`current_profile`'s `autosens_min`/`autosens_max` as a caption (FR8:
+"surface oref0-autotune's own safety rails," skipped if either is absent)
+and renders, via the shared `_render_scalar`/`_render_schedule` helpers:
+two single-value comparisons as `st.metric`
 pairs (DIA via `compare_dia`, carb ratio via `compare_carb_ratio` — both
 scalar, not a time schedule, see that function's reference entry above),
 then one `st.dataframe` per actual schedule (`compare_basal`/`compare_isf`)
@@ -197,23 +258,84 @@ against specific rows is deferred, not attempted here). ISF's unit is
 hardcoded `"mg/dL/U"`, not read from the profile — see `compare_isf`'s
 reference entry above for why.
 
-Staging (accept/reject/adjust per slot, `st.data_editor`, `/stage`, FR5/
-FR6/FR8) is **not** in this page yet — a later phase adds it to the same
-file, per `design-profile-tuning.md` §9's phasing.
+### Staging section (FR5, FR6, FR8)
+
+Below the read-only comparison, the rest of the page is four editable
+`st.data_editor` grids (basal, ISF, carb ratio, DIA — the latter two
+single-row) plus a confirmation gate and a stage button.
+
+**Bron/Waarde sync (`_sync_grid_state`)**: the design doc originally
+specified a "Bron" (source: current/suggested/custom) selectbox column
+plus a "Definitieve waarde" number column that's "disabled unless bron ==
+custom." That's not buildable as described — `st.column_config`'s
+`disabled` is always column-wide, never per-row — so this page uses a
+different mechanism that gives the same functional result: `st.data_editor`
+is called with a `key`, and *before* each render, `_sync_grid_state` reads
+that key's `edited_rows` from the previous run and reconciles two edit
+shapes:
+- **Bron changed** → `waarde` is force-set to follow it (`current`'s or
+  `proposed`'s value).
+- **Waarde edited directly** (no `bron` change in the same delta) → `bron`
+  is promoted to `"Aangepast"`, and the typed value is kept.
+
+Grid state lives in `st.session_state[f"stage_{field}_{job_id}"]` (keyed by
+job id, so switching to a different analysis doesn't inherit stale
+decisions) — a *different* key from the `st.data_editor`'s own `key`
+(`..._editor`), deliberately avoiding the "double-input anti-pattern"
+(assigning a widget's return value back onto the same key used as its
+input, which silently drops edits on every other interaction). This
+sync mechanism was verified against a standalone AppTest probe *before*
+being written into this page, simulating both edit shapes by writing
+directly into `st.session_state[editor_key]` in the same `{"edited_rows":
+{...}}` shape Streamlit itself uses.
+
+**Rows default to accepting the proposal** (`_initial_rows`: `bron =
+"Voorstel"`, i.e. autotune's suggestion, wherever one exists) rather than
+requiring the user to opt into every one of 24+ basal slots individually —
+review-and-reject is the intended flow, not approve-everything-by-hand.
+A slot that only exists on the current side (no proposal) starts at
+`"Huidig"` instead, since there's nothing to accept.
+
+**`large_jump` (FR8)** is computed per row via `is_large_jump(row["current"],
+row["waarde"], ...)` — against the *actually decided* value, not the raw
+proposal, so a rejected row (`waarde == current`) is never flagged, and a
+wild custom-typed number is, even if it happens to be close to the
+proposal. Rendered as a disabled `CheckboxColumn`, same reasoning as the
+read-only `changed` column above (no per-row background color available).
+Basal passes `absolute_threshold=0.1`; the other three fields don't (see
+`is_large_jump`'s reference entry). A summary `st.warning` appears above
+the confirmation section if any row across all four grids is flagged.
+
+**Confirmation gating (FR8)**: the "Stage naar Nightscout" button has
+`disabled=not confirmed`, where `confirmed` is a required checkbox — no
+path to staging without it. A second, independent checkbox controls
+`switch` (whether to also issue a Profile Switch treatment). On click:
+each grid's current rows are converted to a `decisions` dict
+(`_rows_to_decisions` for the schedules, `_scalar_decision` for the two
+single-row grids — mapping the Dutch UI labels `Huidig`/`Voorstel`/
+`Aangepast` to the neutral `current`/`suggested`/`custom` vocabulary
+design-profile-tuning.md §4.3 uses), passed to
+`merge_profile.merge_profile()`, and the result staged via
+`service_client.stage_analysis()`. A `staged_at` already set on the run
+shows an info banner (re-staging is allowed, e.g. to adjust decisions
+after seeing a first result — the service doesn't forbid it — but the
+banner gives context).
+
+Smoke- and behavior-tested in `tests/test_page_overzicht_resultaat.py`
+(reject/accept/custom-edit sync, confirmation gating, large-jump warning,
+staging success/failure, `switch` pass-through) using the same
+session-state-injection technique the probe verified.
 
 ---
 
 *Phase 1/2 (`list_profiles`/`start_analysis`/`get_analysis` in
-`service_client.py`, `profile_compare.py`, both pages above) are done —
-FR3 and FR4's read path, per
-[design-profile-tuning.md §9](../design-profile-tuning.md). A small
-follow-up after Phase 2 shipped added the profile-details preview on page
-1 (design-profile-tuning.md §4.2 point 2, added by user edit) —
-`list_profiles()` grew from returning bare names to full profile detail,
-and `_render_profile_preview` renders it live as the dropdown selection
-changes. Phase 3 adds `merge_profile()` (pure function, the one piece of
-real editing/merge logic on this side of the system — see
-`design-profile-tuning.md` §4.3), an `st.data_editor` staging grid on page
-2, and the `/stage` call. Phase 4 adds the nightly-runs and history pages.
-Each addition gets its own section above in the same PR that introduces
-it.*
+`service_client.py`, `profile_compare.py`, both pages' read paths) covered
+FR3 and FR4. A small follow-up after Phase 2 shipped added the
+profile-details preview on page 1 (design-profile-tuning.md §4.2 point 2,
+added by user edit) — `list_profiles()` grew from returning bare names to
+full profile detail, and `_render_profile_preview` renders it live as the
+dropdown selection changes. Phase 3 (`stage_analysis` above,
+`merge_profile.py`, page 2's staging section) is also done — FR5, FR6,
+FR8. Phase 4 adds the nightly-runs and history pages, per
+[design-profile-tuning.md §9](../design-profile-tuning.md). Each addition
+gets its own section above in the same PR that introduces it.*

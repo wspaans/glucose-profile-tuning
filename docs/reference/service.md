@@ -178,6 +178,39 @@ a second caller needed it (`nightscoutClient.js`, below) — both the
 (`nightscoutClient.js`) expect this same sha1-hex form of a credential,
 never the plain value.
 
+## `src/stageRunner.js`
+
+### `StageError`
+Thrown when `oref0-upload-profile` can't be run or fails. Route handlers
+map it to a `502` (upstream problem) rather than a `500`.
+
+### `stageProfile(config, profile, options?, spawnFn?) -> Promise<string>`
+Runs `oref0-upload-profile` to write a merged profile into Nightscout
+(FR6), optionally issuing a Profile Switch treatment
+(`options.switchProfile`). Verified against the tool's real source
+(`openaps/oref0` v0.7.1's `bin/oref0-upload-profile.js`, the version pinned
+into the base image), not assumed — three things this settled:
+- The credential positional arg accepts the same sha1-hashed
+  `NS_TOKEN`/`NS_API_SECRET` already used for `nightscout-autotune`
+  (`jobRunner.js#buildEnv`) — resolves the "verify secret-vs-token
+  behavior" item design-profile-tuning.md §3.3 had flagged.
+- The script resolves its profile-file argument as
+  `require(process.cwd() + '/' + argument)` — a naive concatenation that
+  *breaks* on an absolute path (`cwd + '/' + '/tmp/x/profile.json'`
+  collapses to `<cwd>/tmp/x/profile.json`, not the intended file). This
+  function writes the profile into a fresh temp directory and passes only
+  the bare filename, with that directory as the child's `cwd`, so the
+  concatenation resolves correctly.
+- It always names the staged profile `"OpenAPS Autosync"` (hardcoded) and
+  modifies whatever Nightscout currently reports as the *active* profile
+  document, rather than adding a distinctly-named profile — see
+  design-profile-tuning.md §3.3 for the full implication.
+
+Returns the CLI's combined stdout/stderr (tail), for surfacing e.g.
+"Profile uploaded to Nightscout" / "Profiles match, no upload needed" back
+to the frontend. `spawnFn` defaults to the real `child_process.spawn`;
+tests inject a fake. Always cleans up its temp directory, even on failure.
+
 ## `src/nightscoutClient.js`
 
 ### `NightscoutError`
@@ -245,12 +278,15 @@ without the API key). Responds `200 {"status": "ok"}`.
 
 ## `src/routes/analyses.js`
 
-The FR2 job API — trigger a run, poll its status, list history. Mounted
-under `/v1` in `app.js`, so every route here requires the bearer API key.
+The FR2 job API (trigger a run, poll its status, list history) plus FR6's
+staging endpoint. Mounted under `/v1` in `app.js`, so every route here
+requires the bearer API key.
 
 ### `analysesRouter(db, config, spawnFn?) -> Router`
-Builds `POST /analyses`, `GET /analyses/:id`, and `GET /analyses`.
-`POST` validates the body (`parseAnalysisRequest`), then calls
+Builds `POST /analyses`, `GET /analyses/:id`, `GET /analyses`, and
+`POST /analyses/:id/stage`.
+
+`POST /analyses` validates the body (`parseAnalysisRequest`), then calls
 `startAnalysis` with `triggerType` hardcoded to `"manual"` — this HTTP
 endpoint can never be used to create a `nightly` row; those are created
 in-process by the (not yet implemented) scheduler, per
@@ -259,8 +295,23 @@ in-process by the (not yet implemented) scheduler, per
 `startAnalysis` throws `ConflictError`. `GET /analyses/:id` 404s on an
 unknown id. `GET /analyses` supports `?trigger=manual|nightly` and
 `?limit=` query params (backing FR7/FR9's history views), 400ing on an
-invalid value for either. `spawnFn` is threaded through to `startAnalysis`
-purely for test injection.
+invalid value for either.
+
+`POST /analyses/:id/stage` 404s on an unknown id, `409`s if the run's
+`status` isn't `done` (nothing to stage yet), `400`s on
+`parseStageRequest` failure, otherwise calls `stageProfile` and — on
+success — `markStaged`, responding
+`200 {id, staged: true, switched, output}`. On a `StageError` (the CLI
+itself failed), responds `502` with its message. This handler is `async`
+(unlike the others here), so — same reasoning as `routes/profiles.js` —
+every branch is caught explicitly rather than re-thrown, since Express 4
+won't forward an async handler's rejection to error-handling middleware on
+its own.
+
+`spawnFn` is threaded through to both `startAnalysis` and `stageProfile`
+purely for test injection — they spawn different binaries
+(`nightscout-autotune` vs `oref0-upload-profile`), so a test's fake spawn
+implementation branches on the command name.
 
 ### `parseAnalysisRequest(body) -> {ok, value | error}`
 Pure validation function for the `POST /analyses` body: `days` must be a
@@ -271,6 +322,17 @@ camelCase field names as `NewRunParams` in `db.js` (`profileName`,
 `autosensMin`, …), not the snake_case shown in the design doc's illustrative
 JSON example — kept consistent with the rest of the JS codebase rather than
 matching that example literally.
+
+### `parseStageRequest(body) -> {ok, value | error}`
+Pure validation function for the `POST /analyses/:id/stage` body:
+`profile` must be an object with a truthy `dia` and a non-empty
+`basalprofile` array — a deliberately minimal check, but one worth doing
+before ever spawning `oref0-upload-profile`, which has a real gap here:
+given genuinely malformed JSON it logs "Could not parse input data" and
+*returns without setting a non-zero exit code*, so a malformed profile
+could otherwise look like a successful no-op stage instead of the failure
+it actually is. `switch` defaults to `false`; `decisions` is accepted as
+opaque audit data (FR7) and not validated beyond "was one provided."
 
 ### `serializeRun(row) -> object`
 Converts a raw `analysis_runs` row into its HTTP JSON shape: the four
@@ -318,7 +380,9 @@ criterion. A small follow-up after Phase 2 shipped
 each profile's DIA/basal/ISF/carb-ratio detail, not just names — the
 frontend's profile dropdown grew a live preview of the selected profile
 (design-profile-tuning.md §4.2 point 2), which needed more than a name
-list. Phase 3 adds `/v1/analyses/{id}/stage` (wrapping
-`oref0-upload-profile`) alongside the frontend staging UI it pairs with.
-Phase 4 adds the nightly `node-cron` scheduler. Each addition gets its own
-section above in the same PR that introduces it.*
+list. Phase 3 (`stageRunner.js`, `routes/analyses.js`'s `POST /:id/stage`)
+is also done: staging wraps `oref0-upload-profile` alongside the frontend
+staging UI it pairs with (`app/pages/2_Overzicht_Resultaat.py`,
+`app/merge_profile.py`). Phase 4 adds the nightly `node-cron` scheduler.
+Each addition gets its own section above in the same PR that introduces
+it.*
