@@ -158,11 +158,21 @@ function runAutotuneProcess(spawnFn, env, cwd) {
 }
 
 /**
- * Reads the three artifacts `nightscout-autotune` leaves behind on success,
- * from `<jobDir>/autotune/` — confirmed both by the tool's own `bin/app.sh`
- * (`RECOMMENDATIONS_FILE=$OPENAPS_WORKDIR/autotune/autotune_recommendations.log`)
- * and by direct inspection of a completed run on LXC 102 (see
- * docs/requirements-profile-tuning.md FR1).
+ * Reads the three artifacts `nightscout-autotune` leaves behind on success:
+ * the true starting profile, the final recommendation, and the
+ * human-readable log.
+ *
+ * `currentProfile` comes from `<jobDir>/settings/profile.json`, **not**
+ * `<jobDir>/autotune/profile.json` — confirmed by direct inspection of a
+ * completed real run on LXC 102, which caught a bug a fixture-only pass had
+ * missed. `nightscout-autotune` iterates day by day, each day's
+ * `newprofile.<date>.json` output becoming the *next* day's
+ * `autotune/profile.<date>.json` input; the undated `autotune/profile.json`
+ * left behind at the end is just a copy of the *last* day's output — i.e.
+ * byte-for-byte the same as what `findAndReadNewProfile` below already
+ * returns as the recommendation, not the original pump profile. The real,
+ * untouched starting point is `settings/profile.json`, written once by the
+ * base image's `bin/app.sh` before any autotune iteration begins.
  *
  * @param {string} jobDir
  * @returns {Promise<{ currentProfile: object, proposedProfile: object, recommendationsLog: string }>}
@@ -170,7 +180,7 @@ function runAutotuneProcess(spawnFn, env, cwd) {
 async function readResults(jobDir) {
   const autotuneDir = path.join(jobDir, "autotune");
   const [currentProfile, proposedProfile, recommendationsLog] = await Promise.all([
-    readJson(path.join(autotuneDir, "profile.json")),
+    readJson(path.join(jobDir, "settings", "profile.json")),
     findAndReadNewProfile(autotuneDir),
     readFile(path.join(autotuneDir, "autotune_recommendations.log"), "utf8"),
   ]);

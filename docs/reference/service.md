@@ -134,13 +134,13 @@ anything) if `hasActiveRun` is already true. `spawnFn` defaults to the real
 ### `runJob(db, config, id, jobDir, params, spawnFn?) -> Promise<void>`
 Does the actual work `startAnalysis` kicks off: marks the row `running`,
 creates `jobDir`, spawns `nightscout-autotune` with the built env, and on a
-clean exit reads `profile.json` / `newprofile.<date>.json` /
-`autotune_recommendations.log` out of `<jobDir>/autotune/` and calls
-`markDone`. Any failure along the way (spawn error, non-zero exit, missing/
-unparseable output files) is caught and turned into `markFailed` with a
-short reason — this function never throws. Exported separately from
-`startAnalysis` so tests can `await` one run to completion instead of racing
-the fire-and-forget call inside `startAnalysis`.
+clean exit reads `settings/profile.json` / `autotune/newprofile.<date>.json`
+/ `autotune/autotune_recommendations.log` and calls `markDone`. Any failure
+along the way (spawn error, non-zero exit, missing/unparseable output
+files) is caught and turned into `markFailed` with a short reason — this
+function never throws. Exported separately from `startAnalysis` so tests
+can `await` one run to completion instead of racing the fire-and-forget
+call inside `startAnalysis`.
 
 Internal-only helpers (not exported): `buildEnv` (builds the child's env —
 `NS_HOST`/`AUTOTUNE_DAYS`/`UAM_AS_BASAL` always set, `NS_TOKEN`/
@@ -148,8 +148,25 @@ Internal-only helpers (not exported): `buildEnv` (builds the child's env —
 the CLI's own defaults apply), `sha1Hex`, `runAutotuneProcess` (the
 `spawn` → `Promise` adapter, resolves on exit 0 / rejects with the last
 4000 chars of combined stdout+stderr otherwise), `readResults` and
-`findAndReadNewProfile` (locates the date-stamped `newprofile.*.json` since
-its exact name isn't predictable ahead of a run).
+`findAndReadNewProfile` (locates the date-stamped
+`autotune/newprofile.*.json` since its exact name isn't predictable ahead
+of a run — sorts and picks the last, which is the final day processed).
+
+**Bugfix (2026-07-31), read from a real completed run, not fixtures:**
+`readResults` originally read `autotune/profile.json` for `currentProfile`.
+That was wrong — `nightscout-autotune` iterates day by day, each day's
+`newprofile.<date>.json` output becoming the *next* day's
+`autotune/profile.<date>.json` input, and the undated `autotune/profile.json`
+left behind at the end is just a copy of the *last* day's output (verified
+byte-for-byte identical to that day's `newprofile.<date>.json` on a real
+run). So `currentProfile` was silently showing the recommendation twice
+instead of showing the actual current profile — every comparison on the
+frontend looked like "nothing changed" in the worst case, or compared the
+recommendation against itself. The real untouched starting profile is
+`settings/profile.json`, written once by the base image's `bin/app.sh`
+*before* any autotune iteration begins. See `app/profile_compare.py`'s
+`compare_carb_ratio` for a second, related bug this same investigation
+caught.
 
 ## `src/crypto.js`
 

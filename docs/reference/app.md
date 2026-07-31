@@ -81,11 +81,11 @@ something invented on this side. Raises `AutotuneServiceError` on a `404`
 Pure comparison functions backing FR4's "every changed value is visually
 distinguishable" requirement — no Streamlit imports, so they're tested
 directly (`tests/test_profile_compare.py`) without needing a page harness.
-The oref0 profile shape these functions read
-(`basalprofile[]`/`isfProfile.sensitivities[]`/`carb_ratios.schedule[]`/
-`dia`) was verified against a real fixture from
-`github.com/houthacker/nightscout-autotune`
-(`tests/resources/oaps_profile.json`), not assumed.
+The oref0 profile shape these functions read was verified against a real,
+completed analysis run on LXC 102 (2026-07-31), not just a generic fixture
+— that pass caught two real bugs (see `compare_carb_ratio` and
+`service/src/jobRunner.js#runJob`'s reference entry) a fixture-only pass
+had missed.
 
 ### `compare_schedule(current_entries, proposed_entries, value_key) -> list[dict]`
 Aligns two lists of schedule entries (e.g. `basalprofile`) by time-of-day
@@ -95,21 +95,36 @@ slots), so a slot only autotune proposes — or only the current profile
 has — still shows up, correctly flagged `changed`, instead of silently
 being dropped from the comparison.
 
+### `compare_scalar(current, proposed, key) -> dict`
+Single-value equivalent of `compare_schedule`, for profile fields that
+aren't a time schedule at all: `{current, proposed, changed}`.
+
 ### `compare_basal(current, proposed) -> list[dict]`
 `compare_schedule` over `basalprofile[].rate` (U/hr).
 
 ### `compare_isf(current, proposed) -> list[dict]`
-`compare_schedule` over `isfProfile.sensitivities[].sensitivity`. No unit
-conversion is applied — see the function's own docstring for why (genuine
-uncertainty over whether the CLI already converts to `out_units`, not
-verified against real output yet) and render the unit in the UI from
-`profile.get("out_units")` rather than assuming mmol.
+`compare_schedule` over `isfProfile.sensitivities[].sensitivity`. Unit:
+confirmed against a real analysis (2026-07-31) that this value is **not**
+converted to the profile's own `out_units` (e.g. mmol) —
+`autotune_recommendations.log` always labels this `[mg/dL/U]`, and the raw
+numbers in `isfProfile.sensitivities` (both current and proposed) matched
+that log exactly. Render `"mg/dL/U"` as the unit, not
+`profile.get("out_units")` — that field describes the Nightscout instance's
+own settings, not the scale of this number. (Previously documented as an
+open uncertainty; resolved now that real output has been inspected.)
 
-### `compare_carb_ratio(current, proposed) -> list[dict]`
-`compare_schedule` over `carb_ratios.schedule[].ratio` (g/U).
+### `compare_carb_ratio(current, proposed) -> dict`
+Single-value comparison (`compare_scalar` over the top-level `carb_ratio`
+key) — **not** `compare_schedule` over `carb_ratios.schedule[].ratio` as
+originally implemented. Bugfix (2026-07-31): a real analysis run showed
+that autotune only ever adjusts one overall carb ratio, updating the
+top-level `carb_ratio` field — the nested `carb_ratios.schedule[].ratio`
+field is left at the *current* value even in the proposed profile, so
+comparing on that nested field always showed "unchanged" regardless of
+what autotune actually recommended.
 
 ### `compare_dia(current, proposed) -> dict`
-Single-value comparison (DIA has no time schedule): `{current, proposed, changed}`.
+`compare_scalar` over `dia` (DIA has no time schedule).
 
 ## `app.py`
 
@@ -150,19 +165,22 @@ as page 1, in `tests/test_page_overzicht_resultaat.py`.
 
 Reads `st.session_state["current_job_id"]` (set by page 1); shows an info
 message and stops if unset or if the run isn't `done` yet. Otherwise
-fetches the run and renders: a DIA comparison (two `st.metric`s), then one
-`st.dataframe` per schedule (`compare_basal`/`compare_isf`/
-`compare_carb_ratio` from `profile_compare.py`) with columns
-time/current/proposed/`changed` — the `changed` boolean column renders as
-Streamlit's default read-only checkbox glyph, satisfying FR4's "visually
-distinguishable" requirement without a `pandas.Styler` (column_config is
-enough; Styler is reserved for cases that need actual color, per the
-project's Streamlit conventions) — then the raw
+fetches the run and renders, via the shared `_render_scalar`/
+`_render_schedule` helpers: two single-value comparisons as `st.metric`
+pairs (DIA via `compare_dia`, carb ratio via `compare_carb_ratio` — both
+scalar, not a time schedule, see that function's reference entry above),
+then one `st.dataframe` per actual schedule (`compare_basal`/`compare_isf`)
+with columns time/current/proposed/`changed` — the `changed` boolean
+column renders as Streamlit's default read-only checkbox glyph, satisfying
+FR4's "visually distinguishable" requirement without a `pandas.Styler`
+(column_config is enough; Styler is reserved for cases that need actual
+color, per the project's Streamlit conventions) — then the raw
 `autotune_recommendations.log` in an expander, exactly as
 `design-profile-tuning.md` §4.2 specifies (not parsed/joined per-row; the
-log's real format was confirmed via a
-`houthacker/nightscout-autotune` test fixture but joining it against
-specific rows is deferred, not attempted here).
+log's real format was confirmed via a real analysis run, but joining it
+against specific rows is deferred, not attempted here). ISF's unit is
+hardcoded `"mg/dL/U"`, not read from the profile — see `compare_isf`'s
+reference entry above for why.
 
 Staging (accept/reject/adjust per slot, `st.data_editor`, `/stage`, FR5/
 FR6/FR8) is **not** in this page yet — a later phase adds it to the same
