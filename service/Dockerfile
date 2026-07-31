@@ -5,6 +5,20 @@ FROM ghcr.io/houthacker/nightscout-autotune:latest
 # docs/design-profile-tuning.md §1). Everything below adds our own HTTP
 # layer on top; the base image's own entrypoint/CMD is replaced.
 
+# Upstream bugfix: /converter/bin/app.sh builds its `convert-ns-profile`
+# invocation with an unquoted `$NS_PROFILE` (verified against
+# houthacker/nightscout-autotune@main's bin/app.sh). Any profile name
+# containing a space — e.g. oref0-upload-profile's own hardcoded
+# "OpenAPS Autosync" staging target, or any real NS/AAPS profile a human
+# named with a space — gets word-split by the shell into multiple argv
+# tokens, and main.js's `command-line-args` parser (only `ns-host` is a
+# `defaultOption` slot) throws `UNKNOWN_VALUE` on the orphaned second word.
+# Quoting the reference here is the one-line fix; the trailing grep makes
+# a future upstream image update that reformats this line fail the build
+# loudly instead of silently reintroducing the bug.
+RUN sed -i 's/--profile \$NS_PROFILE/--profile "$NS_PROFILE"/' /converter/bin/app.sh && \
+    grep -q '"\$NS_PROFILE"' /converter/bin/app.sh
+
 WORKDIR /app
 COPY package.json ./
 RUN npm install --omit=dev
