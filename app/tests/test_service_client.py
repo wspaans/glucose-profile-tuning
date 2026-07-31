@@ -177,3 +177,54 @@ def test_get_analysis_raises_on_request_exception(monkeypatch):
     monkeypatch.setattr(sc.requests, "get", raise_error)
     with pytest.raises(sc.AutotuneServiceError):
         sc.get_analysis("run-1")
+
+
+def test_stage_analysis_returns_payload_and_sends_the_full_body(monkeypatch):
+    _configure(monkeypatch)
+    fn = _recording(FakeResponse({"id": "run-1", "staged": True, "switched": True, "output": "ok"}))
+    monkeypatch.setattr(sc.requests, "post", fn)
+
+    profile = {"dia": 5, "basalprofile": []}
+    result = sc.stage_analysis("run-1", profile, switch=True, decisions=[{"time": "00:00"}])
+
+    assert result == {"id": "run-1", "staged": True, "switched": True, "output": "ok"}
+    call = fn.calls[0]
+    assert call["args"][0] == "http://example.com/v1/analyses/run-1/stage"
+    assert call["kwargs"]["json"] == {"profile": profile, "switch": True, "decisions": [{"time": "00:00"}]}
+
+
+def test_stage_analysis_defaults_switch_to_false_and_decisions_to_none(monkeypatch):
+    _configure(monkeypatch)
+    fn = _recording(FakeResponse({"id": "run-1", "staged": True, "switched": False, "output": ""}))
+    monkeypatch.setattr(sc.requests, "post", fn)
+
+    sc.stage_analysis("run-1", {"dia": 5})
+
+    assert fn.calls[0]["kwargs"]["json"] == {"profile": {"dia": 5}, "switch": False, "decisions": None}
+
+
+def test_stage_analysis_raises_a_clear_error_on_409(monkeypatch):
+    _configure(monkeypatch)
+    monkeypatch.setattr(
+        sc.requests, "post", lambda *a, **k: FakeResponse({"error": "cannot stage a run with status 'pending'"}, status_code=409)
+    )
+    with pytest.raises(sc.AutotuneServiceError, match="pending"):
+        sc.stage_analysis("run-1", {"dia": 5})
+
+
+def test_stage_analysis_raises_on_502_from_a_failed_upload(monkeypatch):
+    _configure(monkeypatch)
+    monkeypatch.setattr(sc.requests, "post", lambda *a, **k: FakeResponse({"error": "boom"}, status_code=502))
+    with pytest.raises(sc.AutotuneServiceError):
+        sc.stage_analysis("run-1", {"dia": 5})
+
+
+def test_stage_analysis_raises_on_request_exception(monkeypatch):
+    _configure(monkeypatch)
+
+    def raise_error(*_a, **_k):
+        raise sc.requests.RequestException("boom")
+
+    monkeypatch.setattr(sc.requests, "post", raise_error)
+    with pytest.raises(sc.AutotuneServiceError):
+        sc.stage_analysis("run-1", {"dia": 5})

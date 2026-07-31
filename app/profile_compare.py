@@ -12,12 +12,13 @@ docstrings hieronder voor wat dat opleverde.
 from __future__ import annotations
 
 
-def _slot_label(entry: dict) -> str:
+def slot_label(entry: dict) -> str:
     """Geef het 'HH:MM'-tijdlabel van één schedule-entry.
 
     `basalprofile`-entries hebben een kant-en-klare `time`-veld ("HH:MM");
     `isfProfile.sensitivities`-entries hebben alleen `start` ("HH:MM:SS"),
-    dus die wordt hier ingekort.
+    dus die wordt hier ingekort. Gedeeld met merge_profile.py, dat dezelfde
+    schema-vormen samenvoegt in plaats van vergelijkt.
     """
     return entry["time"] if "time" in entry else entry["start"][:5]
 
@@ -36,8 +37,8 @@ def compare_schedule(current_entries: list[dict], proposed_entries: list[dict], 
         slot dat maar aan één kant voorkomt; zo'n rij telt ook als
         `changed`.
     """
-    current_by_time = {_slot_label(entry): entry[value_key] for entry in current_entries}
-    proposed_by_time = {_slot_label(entry): entry[value_key] for entry in proposed_entries}
+    current_by_time = {slot_label(entry): entry[value_key] for entry in current_entries}
+    proposed_by_time = {slot_label(entry): entry[value_key] for entry in proposed_entries}
 
     rows = []
     for time in sorted(set(current_by_time) | set(proposed_by_time)):
