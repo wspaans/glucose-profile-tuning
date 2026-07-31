@@ -21,16 +21,14 @@ PASSWORD_HASH = hashlib.sha256(b"testpw").hexdigest()
 CURRENT_PROFILE = {
     "basalprofile": [{"time": "00:00", "rate": 0.25}, {"time": "01:00", "rate": 0.25}],
     "isfProfile": {"sensitivities": [{"start": "00:00:00", "sensitivity": 14.2}]},
-    "carb_ratios": {"schedule": [{"start": "00:00:00", "ratio": 13.3}]},
+    "carb_ratio": 13.3,
     "dia": 5,
-    "out_units": "mmol",
 }
 PROPOSED_PROFILE = {
     "basalprofile": [{"time": "00:00", "rate": 0.30}, {"time": "01:00", "rate": 0.25}],
     "isfProfile": {"sensitivities": [{"start": "00:00:00", "sensitivity": 15.0}]},
-    "carb_ratios": {"schedule": [{"start": "00:00:00", "ratio": 12.0}]},
+    "carb_ratio": 12.0,
     "dia": 5,
-    "out_units": "mmol",
 }
 DONE_JOB = {
     "id": "run-123",
@@ -76,13 +74,18 @@ def test_renders_comparison_when_done(monkeypatch):
     at = _run(monkeypatch, job_id="run-123")
 
     assert not at.exception
-    assert len(at.dataframe) == 3  # basal, ISF, carb ratio
+    assert len(at.dataframe) == 2  # basal, ISF — carb ratio is a single value, not a schedule table
 
     basal_rows = at.dataframe[0].value.to_dict("records")
     assert basal_rows[0]["current"] == 0.25
     assert basal_rows[0]["proposed"] == 0.30
     assert basal_rows[0]["changed"] is True
     assert basal_rows[1]["changed"] is False
+
+    metric_values = {m.label: m.value for m in at.metric}
+    assert metric_values["DIA — huidig"] == "5.0 uur"
+    assert metric_values["Koolhydraatratio — huidig"] == "13.30 g/U"
+    assert metric_values["Koolhydraatratio — voorstel"] == "12.00 g/U"
 
 
 def test_shows_error_when_service_unreachable(monkeypatch):

@@ -48,12 +48,17 @@ proposed = job["proposed_profile"]
 
 st.caption(f"Analyse van {job['days']} dagen, gestart op {job['requested_at'][:10]} ({job['trigger_type']}).")
 
-dia = compare_dia(current, proposed)
-col1, col2 = st.columns(2)
-col1.metric("DIA — huidig", f"{dia['current']:.1f} uur")
-col2.metric("DIA — voorstel", f"{dia['proposed']:.1f} uur")
-if dia["changed"]:
-    st.caption("DIA is gewijzigd t.o.v. het huidige profiel.")
+
+def _render_scalar(label: str, comparison: dict, unit: str, decimals: int = 2) -> None:
+    col1, col2 = st.columns(2)
+    col1.metric(f"{label} — huidig", f"{comparison['current']:.{decimals}f} {unit}")
+    col2.metric(f"{label} — voorstel", f"{comparison['proposed']:.{decimals}f} {unit}")
+    if comparison["changed"]:
+        st.caption(f"{label} is gewijzigd t.o.v. het huidige profiel.")
+
+
+_render_scalar("DIA", compare_dia(current, proposed), "uur", decimals=1)
+_render_scalar("Koolhydraatratio", compare_carb_ratio(current, proposed), "g/U")
 
 
 def _render_schedule(title: str, rows: list[dict], unit: str) -> None:
@@ -72,15 +77,7 @@ def _render_schedule(title: str, rows: list[dict], unit: str) -> None:
 
 
 _render_schedule("Basaalschema", compare_basal(current, proposed), "U/uur")
-
-isf_unit = current.get("out_units", "?")
-_render_schedule("ISF-schema", compare_isf(current, proposed), isf_unit)
-st.caption(
-    "ISF-eenheid rechtstreeks overgenomen uit het profieldocument (`out_units`) — "
-    "controleer bij het eerste gebruik of dit overeenkomt met wat de pomp toont."
-)
-
-_render_schedule("Koolhydraatratio-schema", compare_carb_ratio(current, proposed), "g/U")
+_render_schedule("ISF-schema", compare_isf(current, proposed), "mg/dL/U")
 
 with st.expander("Ruwe aanbevelingen (autotune_recommendations.log)"):
     st.text(job.get("recommendations_log") or "Geen log beschikbaar.")

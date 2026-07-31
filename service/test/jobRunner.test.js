@@ -43,10 +43,21 @@ function fakeSpawn(behavior) {
   return spawnFn;
 }
 
+/**
+ * Mimics the real on-disk layout confirmed against a completed run on LXC
+ * 102: `settings/profile.json` (the true, untouched starting profile, written
+ * once before any autotune iteration) and `autotune/newprofile.<date>.json`
+ * (the final recommendation) are two *different* files with different
+ * content — deliberately not reusing `autotune/profile.json` here, since
+ * that one turned out to just be a copy of the last day's `newprofile.json`,
+ * which is exactly the bug this fixture layout guards against regressing to.
+ */
 async function writeSuccessFixture(jobDir) {
+  const settingsDir = path.join(jobDir, "settings");
   const autotuneDir = path.join(jobDir, "autotune");
+  await mkdir(settingsDir, { recursive: true });
   await mkdir(autotuneDir, { recursive: true });
-  await writeFile(path.join(autotuneDir, "profile.json"), JSON.stringify({ isf: 3.0 }));
+  await writeFile(path.join(settingsDir, "profile.json"), JSON.stringify({ isf: 3.0 }));
   await writeFile(path.join(autotuneDir, "newprofile.2026-07-30.json"), JSON.stringify({ isf: 3.4 }));
   await writeFile(
     path.join(autotuneDir, "autotune_recommendations.log"),

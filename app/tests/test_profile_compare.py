@@ -3,6 +3,7 @@ from profile_compare import (
     compare_carb_ratio,
     compare_dia,
     compare_isf,
+    compare_scalar,
     compare_schedule,
 )
 
@@ -48,7 +49,7 @@ def _profile(*, basal, isf, carb_ratio, dia):
     return {
         "basalprofile": [{"time": t, "rate": r} for t, r in basal],
         "isfProfile": {"sensitivities": [{"start": f"{s}:00", "sensitivity": v} for s, v in isf]},
-        "carb_ratios": {"schedule": [{"start": f"{s}:00", "ratio": v} for s, v in carb_ratio]},
+        "carb_ratio": carb_ratio,
         "dia": dia,
     }
 
@@ -71,13 +72,27 @@ def test_compare_isf_reads_isf_profile_sensitivities():
     ]
 
 
-def test_compare_carb_ratio_reads_carb_ratios_schedule():
-    current = _profile(basal=[], isf=[], carb_ratio=[("00:00", 13.3)], dia=5)
-    proposed = _profile(basal=[], isf=[], carb_ratio=[("00:00", 12.0)], dia=5)
+def test_compare_scalar_flags_changed_and_unchanged():
+    assert compare_scalar({"x": 1}, {"x": 2}, "x") == {"current": 1, "proposed": 2, "changed": True}
+    assert compare_scalar({"x": 1}, {"x": 1}, "x") == {"current": 1, "proposed": 1, "changed": False}
 
-    assert compare_carb_ratio(current, proposed) == [
-        {"time": "00:00", "current": 13.3, "proposed": 12.0, "changed": True}
-    ]
+
+def test_compare_carb_ratio_reads_the_top_level_scalar_not_a_schedule():
+    # carb_ratio is a single value, not a time schedule: confirmed against a
+    # real completed analysis (2026-07-31) where autotune only ever adjusts
+    # one overall ratio (see profile_compare.py's compare_carb_ratio
+    # docstring for why compare_schedule on the nested field would be wrong).
+    current = _profile(basal=[], isf=[], carb_ratio=13.3, dia=5)
+    proposed = _profile(basal=[], isf=[], carb_ratio=12.0, dia=5)
+
+    assert compare_carb_ratio(current, proposed) == {"current": 13.3, "proposed": 12.0, "changed": True}
+
+
+def test_compare_carb_ratio_unchanged():
+    current = _profile(basal=[], isf=[], carb_ratio=13.3, dia=5)
+    proposed = _profile(basal=[], isf=[], carb_ratio=13.3, dia=5)
+
+    assert compare_carb_ratio(current, proposed) == {"current": 13.3, "proposed": 13.3, "changed": False}
 
 
 def test_compare_dia_changed():

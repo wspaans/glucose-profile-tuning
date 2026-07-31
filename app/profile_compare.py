@@ -4,9 +4,9 @@ Vergelijkingslogica voor huidig vs. voorgesteld profiel (FR4).
 Pure functies, los van Streamlit, zodat ze zonder UI te testen zijn —
 dezelfde aanpak als data_processing.py/reporting.py in glucose-dashboard.
 De oref0-profielvorm (basalprofile[], isfProfile.sensitivities[],
-carb_ratios.schedule[], dia) is geverifieerd tegen een echte fixture uit
-github.com/houthacker/nightscout-autotune
-(tests/resources/oaps_profile.json), niet aangenomen.
+carb_ratio, dia) is geverifieerd tegen een echte, voltooide analyse op LXC
+102 (2026-07-30/31), niet (alleen) tegen een generieke fixture — zie de
+docstrings hieronder voor wat dat opleverde.
 """
 
 from __future__ import annotations
@@ -16,8 +16,8 @@ def _slot_label(entry: dict) -> str:
     """Geef het 'HH:MM'-tijdlabel van één schedule-entry.
 
     `basalprofile`-entries hebben een kant-en-klare `time`-veld ("HH:MM");
-    `isfProfile.sensitivities`/`carb_ratios.schedule`-entries hebben alleen
-    `start` ("HH:MM:SS"), dus die wordt hier ingekort.
+    `isfProfile.sensitivities`-entries hebben alleen `start` ("HH:MM:SS"),
+    dus die wordt hier ingekort.
     """
     return entry["time"] if "time" in entry else entry["start"][:5]
 
@@ -54,6 +54,17 @@ def compare_schedule(current_entries: list[dict], proposed_entries: list[dict], 
     return rows
 
 
+def compare_scalar(current: dict, proposed: dict, key: str) -> dict:
+    """Vergelijk één losse waarde (geen tijdschema) tussen twee profielen.
+
+    Returns:
+        `{"current", "proposed", "changed"}`.
+    """
+    current_value = current.get(key)
+    proposed_value = proposed.get(key)
+    return {"current": current_value, "proposed": proposed_value, "changed": current_value != proposed_value}
+
+
 def compare_basal(current: dict, proposed: dict) -> list[dict]:
     """Vergelijk de basalschema's (`basalprofile[].rate`, in U/uur)."""
     return compare_schedule(current["basalprofile"], proposed["basalprofile"], "rate")
@@ -62,26 +73,35 @@ def compare_basal(current: dict, proposed: dict) -> list[dict]:
 def compare_isf(current: dict, proposed: dict) -> list[dict]:
     """Vergelijk de ISF-schema's (`isfProfile.sensitivities[].sensitivity`).
 
-    Let op eenheid: deze waarde komt rechtstreeks uit het profieldocument
-    zoals autotune het aanlevert — er wordt hier geen eenheidsconversie
-    toegepast (onduidelijk of de CLI al naar `out_units` (mmol) omrekent of
-    dit intern altijd mg/dL/U is). Toon de eenheid in de UI daarom expliciet
-    zoals het profiel zelf rapporteert (`profile.get("out_units")`) in
-    plaats van 'mmol' aan te nemen, en controleer bij het eerste echte
-    gebruik tegen wat de pomp toont.
+    Eenheid: bevestigd tegen een echte analyse (2026-07-31) dat deze waarde
+    **niet** naar het profiel's eigen `out_units` (bv. mmol) wordt
+    omgerekend — `autotune_recommendations.log` labelt dit veld altijd als
+    `[mg/dL/U]`, en de ruwe getallen in zowel `isfProfile.sensitivities`
+    (huidig én voorgesteld) kloppen exact met die log-waarden, dus die
+    aanname is nu bevestigd i.p.v. onzeker. Toon `mg/dL/U` als eenheid in de
+    UI, niet `profile.get("out_units")` — dat veld beschrijft de
+    Nightscout-instellingen, niet de schaal van dit getal.
     """
     return compare_schedule(
         current["isfProfile"]["sensitivities"], proposed["isfProfile"]["sensitivities"], "sensitivity"
     )
 
 
-def compare_carb_ratio(current: dict, proposed: dict) -> list[dict]:
-    """Vergelijk de koolhydraatratio-schema's (`carb_ratios.schedule[].ratio`, in g/U)."""
-    return compare_schedule(current["carb_ratios"]["schedule"], proposed["carb_ratios"]["schedule"], "ratio")
+def compare_carb_ratio(current: dict, proposed: dict) -> dict:
+    """Vergelijk de koolhydraatratio (`carb_ratio`, in g/U) — één waarde, geen schema.
+
+    Autotune stelt hier altijd één totaalwaarde bij voor, niet per tijdslot:
+    bevestigd tegen een echte analyse (2026-07-31) waarin
+    `carb_ratios.schedule[].ratio` (het geneste tijdschema-veld) bij het
+    voorgestelde profiel nog steeds de *huidige* waarde toonde — alleen de
+    losse `carb_ratio`-sleutel op het profiel zelf werd door autotune
+    bijgewerkt. Vergelijken via `compare_schedule` op het geneste veld zou
+    dus altijd "ongewijzigd" tonen, ook wanneer autotune wél een andere
+    ratio voorstelt.
+    """
+    return compare_scalar(current, proposed, "carb_ratio")
 
 
 def compare_dia(current: dict, proposed: dict) -> dict:
     """Vergelijk de DIA (duration of insulin action, in uren) — één waarde, geen schema."""
-    current_value = current.get("dia")
-    proposed_value = proposed.get("dia")
-    return {"current": current_value, "proposed": proposed_value, "changed": current_value != proposed_value}
+    return compare_scalar(current, proposed, "dia")
