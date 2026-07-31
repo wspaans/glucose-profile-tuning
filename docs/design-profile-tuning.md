@@ -130,6 +130,27 @@ returns `{id, status: "pending"}`, then asynchronously:
 4. on non-zero exit: capture stderr/stdout tail as `error_message`, mark
    `failed`
 
+**Bugfix (2026-07-31), found via a real failed run, not fixtures:** any
+`profile_name` containing a space (confirmed with `"OpenAPS Autosync"` —
+`oref0-upload-profile`'s own hardcoded staging name, see §3.3, which
+becomes trivially selectable again via `GET /v1/profiles` after a first
+successful stage) made every subsequent analysis using that profile fail
+with a cryptic `UNKNOWN_VALUE: Unknown value: Autosync` from
+`command-line-args`. Root cause, verified against
+`houthacker/nightscout-autotune@main`'s actual source: `/converter/bin/app.sh`
+builds its internal `convert-ns-profile --profile $NS_PROFILE ...` call with
+`$NS_PROFILE` **unquoted**, so the shell word-splits a space-containing
+value into two argv tokens; `main.js`'s `command-line-args` definitions only
+reserve one `defaultOption` slot (`ns-host`) for an unmatched token, so the
+second word has nowhere to go and the parser throws. Not fixable from
+`jobRunner.js`'s side (the bug is in the base image's own shell script, not
+in how we build the child's env) — fixed instead with a one-line `sed`
+patch to `/converter/bin/app.sh` in `service/Dockerfile`, applied as a
+build step on top of `FROM ghcr.io/houthacker/nightscout-autotune:latest`,
+with a `grep` immediately after that fails the build loudly if a future
+base-image update reformats that line instead of silently reintroducing
+the bug.
+
 ### 3.3 HTTP API
 
 All endpoints (except `/healthz`) require `Authorization: Bearer
