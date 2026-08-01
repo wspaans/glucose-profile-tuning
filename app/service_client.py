@@ -272,7 +272,9 @@ def get_analysis(job_id: str) -> dict:
     return response.json()
 
 
-def stage_analysis(job_id: str, profile: dict, *, switch: bool = False, decisions: object = None) -> dict:
+def stage_analysis(
+    job_id: str, profile: dict, *, switch: bool = False, decisions: object = None, label: str | None = None
+) -> dict:
     """Staged een samengevoegd profiel naar Nightscout (`POST /v1/analyses/{id}/stage`, FR6).
 
     Een langere timeout dan de overige calls: `oref0-upload-profile` doet
@@ -289,12 +291,16 @@ def stage_analysis(job_id: str, profile: dict, *, switch: bool = False, decision
             aangemaakt (`--switch`), i.p.v. alleen het profiel klaarzetten.
         decisions: de per-slot accept/reject/custom-beslissingen, puur voor
             FR7's audit trail — de service valideert de inhoud hiervan niet.
+        label: optioneel eigen label voor deze staging (Gitea issue #8),
+            puur voor de Geschiedenis-pagina — komt nooit in Nightscout
+            terecht, dat noemt het gestagede profiel altijd "OpenAPS
+            Autosync" (zie design-profile-tuning.md §3.3).
 
     Returns:
-        `{"id", "staged": True, "switched", "output"}` — `output` is de
-        (mogelijk lege) stdout/stderr-staart van `oref0-upload-profile`,
-        bv. "Profile uploaded to Nightscout" of "Profiles match, no upload
-        needed".
+        `{"id", "staged": True, "switched", "label", "output"}` — `output`
+        is de (mogelijk lege) stdout/stderr-staart van
+        `oref0-upload-profile`, bv. "Profile uploaded to Nightscout" of
+        "Profiles match, no upload needed".
 
     Raises:
         AutotuneServiceError: bij ontbrekende configuratie, een netwerkfout,
@@ -303,7 +309,7 @@ def stage_analysis(job_id: str, profile: dict, *, switch: bool = False, decision
             zelf faalde — het bericht bevat dan de eigen foutmelding van die
             tool).
     """
-    body = {"profile": profile, "switch": switch, "decisions": decisions}
+    body = {"profile": profile, "switch": switch, "decisions": decisions, "label": label}
     url = f"{_base_url()}/v1/analyses/{job_id}/stage"
     try:
         response = requests.post(url, json=body, headers=_headers(), timeout=60)

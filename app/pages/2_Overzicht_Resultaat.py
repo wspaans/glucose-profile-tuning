@@ -245,6 +245,11 @@ if any(row["large_jump"] for row in [*basal_rows, *isf_rows, *carb_ratio_rows, *
     )
 
 st.divider()
+label = st.text_input(
+    "Label voor deze staging (optioneel)",
+    help="Alleen voor je eigen overzicht op de Geschiedenis-pagina — Nightscout zelf noemt het "
+    "gestagede profiel altijd 'OpenAPS Autosync', dit label verandert dat niet.",
+)
 confirmed = st.checkbox("Ik heb de bovenstaande waarden gecontroleerd en wil dit profiel staged sturen naar Nightscout.")
 switch = st.checkbox(
     "Ook direct activeren in AndroidAPS (Profile Switch-treatment aanmaken)",
@@ -260,7 +265,7 @@ if st.button("Stage naar Nightscout", type="primary", disabled=not confirmed):
     }
     merged = merge_profile(current, proposed, decisions)
     try:
-        result = stage_analysis(job_id, merged, switch=switch, decisions=decisions)
+        result = stage_analysis(job_id, merged, switch=switch, decisions=decisions, label=label or None)
     except AutotuneServiceError as exc:
         st.error(str(exc))
     else:

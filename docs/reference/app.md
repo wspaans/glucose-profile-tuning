@@ -81,17 +81,21 @@ service's own API (see `service/src/routes/analyses.js#serializeRun`), not
 something invented on this side. Raises `AutotuneServiceError` on a `404`
 (unknown id) or any other non-`200` response or network failure.
 
-### `stage_analysis(job_id, profile, *, switch=False, decisions=None) -> dict`
+### `stage_analysis(job_id, profile, *, switch=False, decisions=None, label=None) -> dict`
 Calls `POST /v1/analyses/{id}/stage` (FR6). Uses a longer timeout (60s)
 than the other calls — `oref0-upload-profile` itself makes a couple of
 Nightscout round-trips server-side, unlike `POST /v1/analyses` which just
 inserts a database row and returns immediately. Returns
-`{"id", "staged", "switched", "output"}` — `output` is the CLI's own
-stdout/stderr tail (e.g. "Profile uploaded to Nightscout" or "Profiles
+`{"id", "staged", "switched", "label", "output"}` — `output` is the CLI's
+own stdout/stderr tail (e.g. "Profile uploaded to Nightscout" or "Profiles
 match, no upload needed"), shown to the user as confirmation of what
-actually happened. Raises `AutotuneServiceError` with a specific message
-on a `409` (the run isn't `done` yet), or on a `400`/`502`/network
-failure.
+actually happened. `label` (Gitea issue #8) is an optional free-text note,
+stored only in `autotune-service`'s own database (`staged_label`) for the
+Geschiedenis page — it never reaches Nightscout, which always names the
+staged profile "OpenAPS Autosync" regardless of what's passed here (see
+design-profile-tuning.md §3.3). Raises `AutotuneServiceError` with a
+specific message on a `409` (the run isn't `done` yet), or on a
+`400`/`502`/network failure.
 
 ### `list_analyses(*, trigger=None, limit=None) -> list[dict]`
 Calls `GET /v1/analyses?trigger=&limit=`, backing both FR9's nightly-runs
@@ -320,12 +324,17 @@ the confirmation section if any row across all four grids is flagged.
 **Confirmation gating (FR8)**: the "Stage naar Nightscout" button has
 `disabled=not confirmed`, where `confirmed` is a required checkbox — no
 path to staging without it. A second, independent checkbox controls
-`switch` (whether to also issue a Profile Switch treatment). On click:
-each grid's current rows are converted to a `decisions` dict
-(`_rows_to_decisions` for the schedules, `_scalar_decision` for the two
-single-row grids — mapping the Dutch UI labels `Huidig`/`Voorstel`/
-`Aangepast` to the neutral `current`/`suggested`/`custom` vocabulary
-design-profile-tuning.md §4.3 uses), passed to
+`switch` (whether to also issue a Profile Switch treatment). An optional
+`st.text_input` ("Label voor deze staging") above the checkboxes lets the
+user attach a free-text note (Gitea issue #8) — sent as `label=label or
+None` so an empty input collapses to `None` rather than `""`; purely for
+the Geschiedenis page's own record-keeping, it has no effect on
+Nightscout, which always names the staged profile "OpenAPS Autosync"
+regardless (§3.3). On click: each grid's current rows are converted to a
+`decisions` dict (`_rows_to_decisions` for the schedules, `_scalar_decision`
+for the two single-row grids — mapping the Dutch UI labels
+`Huidig`/`Voorstel`/`Aangepast` to the neutral `current`/`suggested`/
+`custom` vocabulary design-profile-tuning.md §4.3 uses), passed to
 `merge_profile.merge_profile()`, and the result staged via
 `service_client.stage_analysis()`. A `staged_at` already set on the run
 shows an info banner (re-staging is allowed, e.g. to adjust decisions
@@ -370,11 +379,13 @@ staging decision is already a row in `analysis_runs`
 happens client-side below so switching a filter doesn't re-fetch), then two
 `st.multiselect` widgets (trigger, status; both default to "everything")
 narrow the list. Matching rows render as `st.dataframe` columns *Datum,
-Trigger, Status, Dagen, Staged* — `Staged` is `"—"` (never staged),
+Trigger, Status, Dagen, Staged, Label* — `Staged` is `"—"` (never staged),
 `"Staged"`, or `"Staged + geactiveerd"` (`switched` true), covering FR7's
 "what was accepted vs. rejected" at the run level (per-slot decisions live
 in `staging_decisions` but aren't unpacked into this table — that detail is
-one click away). Below the table, a single `st.selectbox` (keyed by a
+one click away); `Label` shows `run.get("staged_label") or "—"` (Gitea
+issue #8's own-record-keeping note from page 2's staging form). Below the
+table, a single `st.selectbox` (keyed by a
 `"{datum} — {trigger} ({status})"` label built from the already-filtered
 rows) plus a "Bekijken" button hand off to page 2 the same way page 3 does.
 A selectbox-plus-button was chosen over a per-row button (page 3's

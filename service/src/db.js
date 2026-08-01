@@ -30,17 +30,40 @@ CREATE TABLE IF NOT EXISTS analysis_runs (
   staged_at              TEXT,
   staged_profile_json    TEXT,
   switched               INTEGER,
-  staging_decisions_json TEXT
+  staging_decisions_json TEXT,
+  staged_label           TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_analysis_runs_trigger ON analysis_runs (trigger_type, requested_at DESC);
 `;
 
 /**
+ * True if `table` already has a column named `column`.
+ *
+ * @param {import("node:sqlite").DatabaseSync} db
+ * @param {string} table
+ * @param {string} column
+ * @returns {boolean}
+ */
+function hasColumn(db, table, column) {
+  return db
+    .prepare(`PRAGMA table_info(${table})`)
+    .all()
+    .some((row) => row.name === column);
+}
+
+/**
  * Opens (creating if needed) the SQLite database and applies the schema.
  *
  * Safe to call multiple times against the same file — `CREATE TABLE IF NOT
- * EXISTS` makes schema application idempotent, which is what lets tests
- * open a fresh temp-file DB per test without a separate migration step.
+ * EXISTS` makes schema application idempotent for a genuinely fresh
+ * database, which is what lets tests open a fresh temp-file DB per test
+ * without a separate migration step. It does **not**, however, add new
+ * columns to a table that already exists from a previous version of this
+ * schema (confirmed: this Node version's bundled SQLite, 3.53.1, doesn't
+ * even support `ALTER TABLE ... ADD COLUMN IF NOT EXISTS`) — so any column
+ * added after this service's first deploy needs an explicit, guarded
+ * `ALTER TABLE` here too, or it silently never appears on an existing
+ * persisted database file.
  *
  * @param {string} dbPath - filesystem path to the SQLite file (use `:memory:`
  *   in tests that don't need to persist across process restarts).
@@ -50,6 +73,9 @@ export function openDb(dbPath) {
   const db = new DatabaseSync(dbPath);
   db.exec("PRAGMA journal_mode = WAL");
   db.exec(SCHEMA);
+  if (!hasColumn(db, "analysis_runs", "staged_label")) {
+    db.exec("ALTER TABLE analysis_runs ADD COLUMN staged_label TEXT");
+  }
   return db;
 }
 
@@ -204,22 +230,27 @@ export function markFailed(db, id, errorMessage) {
 
 /**
  * Records a successful staging action (FR6) against a run, including the
- * per-slot accept/reject/custom audit trail (FR7).
+ * per-slot accept/reject/custom audit trail (FR7) and an optional
+ * user-supplied label (Gitea issue #8) — purely for the Geschiedenis page's
+ * own record-keeping; it never touches Nightscout, which always names the
+ * staged profile "OpenAPS Autosync" regardless (see
+ * docs/design-profile-tuning.md §3.3).
  *
  * @param {import("node:sqlite").DatabaseSync} db
  * @param {string} id
- * @param {{ stagedProfile: object, switched: boolean, decisions: unknown }} staging
+ * @param {{ stagedProfile: object, switched: boolean, decisions: unknown, label?: string | null }} staging
  */
 export function markStaged(db, id, staging) {
   db.prepare(
     `UPDATE analysis_runs
-     SET staged_at = ?, staged_profile_json = ?, switched = ?, staging_decisions_json = ?
+     SET staged_at = ?, staged_profile_json = ?, switched = ?, staging_decisions_json = ?, staged_label = ?
      WHERE id = ?`
   ).run(
     new Date().toISOString(),
     JSON.stringify(staging.stagedProfile),
     staging.switched ? 1 : 0,
     JSON.stringify(staging.decisions ?? null),
+    staging.label ?? null,
     id
   );
 }
