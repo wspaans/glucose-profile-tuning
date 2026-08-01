@@ -8,9 +8,22 @@ import { sha1Hex } from "./crypto.js";
 const OUTPUT_TAIL_LENGTH = 4000;
 
 /**
- * Thrown when `oref0-upload-profile` can't be run or fails. Route handlers
- * map it to a `502` (upstream problem, matching design-profile-tuning.md
- * §3.3's documented `POST /v1/analyses/{id}/stage` contract).
+ * The exact confirmation strings `oref0-upload-profile` logs on its two
+ * legitimate "nothing more to do" outcomes, and on a successful switch.
+ * Verified against its real source (`openaps/oref0` v0.7.1's
+ * `bin/oref0-upload-profile.js`) — see `runUploadProcess`'s docstring for
+ * why these are checked at all instead of trusting the exit code.
+ */
+const UPLOADED_MARKER = "Profile uploaded to Nightscout";
+const NO_UPLOAD_NEEDED_MARKER = "Profiles match, no upload needed";
+const SWITCHED_MARKER = "Profile switch event sent to Nightscout";
+
+/**
+ * Thrown when `oref0-upload-profile` can't be run, fails, or (see
+ * `runUploadProcess`) exits 0 without actually confirming Nightscout
+ * accepted the write. Route handlers map it to a `502` (upstream problem,
+ * matching design-profile-tuning.md §3.3's documented
+ * `POST /v1/analyses/{id}/stage` contract).
  */
 export class StageError extends Error {}
 
@@ -47,7 +60,9 @@ export class StageError extends Error {}
  *   surfacing e.g. "Profile uploaded to Nightscout" / "Profiles match, no
  *   upload needed" back to the frontend.
  * @throws {StageError} if no credential is configured, the process can't be
- *   spawned, or it exits non-zero.
+ *   spawned, it exits non-zero, or (see `runUploadProcess`) it exits 0
+ *   without the CLI's own output confirming Nightscout actually accepted
+ *   the write.
  */
 export async function stageProfile(config, profile, { switchProfile = false } = {}, spawnFn = spawn) {
   const secret = config.nsToken ?? config.nsApiSecret;
@@ -63,19 +78,43 @@ export async function stageProfile(config, profile, { switchProfile = false } = 
     if (switchProfile) {
       args.push("--switch");
     }
-    return await runUploadProcess(spawnFn, args, workDir);
+    return await runUploadProcess(spawnFn, args, workDir, { switchRequested: switchProfile });
   } finally {
     await rm(workDir, { recursive: true, force: true });
   }
 }
 
 /**
+ * Runs the CLI and resolves with its output tail — but only once that
+ * output actually confirms Nightscout accepted the write, not just on a
+ * zero exit code.
+ *
+ * **Verified against the real source**: `oref0-upload-profile.js`'s own
+ * upload `request()` callback does this on a failed Nightscout response
+ * (e.g. a 401 from an under-scoped token):
+ * ```js
+ * if (error || res.statusCode !== 200) {
+ *   console.log(error);
+ *   console.log(res.body);
+ * } else {
+ *   console.log('Profile uploaded to Nightscout');
+ * }
+ * ```
+ * There is no `process.exit(1)` (or any exit call at all) on that failing
+ * branch — the process still exits 0. Without this check, a real 401 (the
+ * exact case a user hit in production, 2026-07-31: "Profile changed,
+ * uploading to Nightscout" followed by Nightscout's own
+ * `{status: 401, message: 'Unauthorized', ...}` body) would be reported to
+ * the frontend as a successful stage, and `markStaged` would record a
+ * write that never actually happened in Nightscout.
+ *
  * @param {typeof import("node:child_process").spawn} spawnFn
  * @param {string[]} args
  * @param {string} cwd
+ * @param {{ switchRequested?: boolean }} [options]
  * @returns {Promise<string>}
  */
-function runUploadProcess(spawnFn, args, cwd) {
+function runUploadProcess(spawnFn, args, cwd, { switchRequested = false } = {}) {
   return new Promise((resolve, reject) => {
     const child = spawnFn("oref0-upload-profile", args, { cwd });
     let output = "";
@@ -90,11 +129,25 @@ function runUploadProcess(spawnFn, args, cwd) {
     });
     child.on("close", (code) => {
       const tail = output.slice(-OUTPUT_TAIL_LENGTH);
-      if (code === 0) {
-        resolve(tail);
-      } else {
+      if (code !== 0) {
         reject(new StageError(`oref0-upload-profile exited with code ${code}: ${tail}`));
+        return;
       }
+
+      const uploaded = tail.includes(UPLOADED_MARKER);
+      const noUploadNeeded = tail.includes(NO_UPLOAD_NEEDED_MARKER);
+      if (!uploaded && !noUploadNeeded) {
+        reject(new StageError(`oref0-upload-profile did not confirm the profile was uploaded: ${tail}`));
+        return;
+      }
+      // The upstream script never attempts a switch at all when the profile
+      // was unchanged (do_upload was false) — only check for the switch
+      // confirmation when an upload actually happened.
+      if (uploaded && switchRequested && !tail.includes(SWITCHED_MARKER)) {
+        reject(new StageError(`oref0-upload-profile uploaded the profile but the Profile Switch failed: ${tail}`));
+        return;
+      }
+      resolve(tail);
     });
   });
 }

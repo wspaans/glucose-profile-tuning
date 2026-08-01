@@ -113,7 +113,9 @@ test("POST /v1/analyses/:id/stage rejects a non-boolean switch", async () => {
 test("POST /v1/analyses/:id/stage succeeds, records markStaged, and passes --switch through", async () => {
   const db = openDb(":memory:");
   const id = doneRun(db);
-  const spawnFn = fakeSpawn({ stdout: "Profile uploaded to Nightscout\nSwitching profile" });
+  const spawnFn = fakeSpawn({
+    stdout: "Profile uploaded to Nightscout\nSwitching profile\nProfile switch event sent to Nightscout",
+  });
   const { baseUrl, close } = await startTestServer(db, spawnFn);
   try {
     const res = await fetch(`${baseUrl}/v1/analyses/${id}/stage`, {
@@ -154,6 +156,34 @@ test("POST /v1/analyses/:id/stage returns 502 with the CLI's output when oref0-u
 
     const run = getRun(db, id);
     assert.equal(run.staged_at, null);
+  } finally {
+    await close();
+  }
+});
+
+test("POST /v1/analyses/:id/stage returns 502 (not 200) when Nightscout rejects the write despite exit code 0", async () => {
+  // Regression test for the real production bug (2026-07-31): a 401 from an
+  // under-scoped Nightscout token was reported to the user as a successful
+  // stage, because oref0-upload-profile itself exits 0 even when its
+  // Nightscout POST fails — it only console.logs the error/response body.
+  const db = openDb(":memory:");
+  const id = doneRun(db);
+  const spawnFn = fakeSpawn({
+    exitCode: 0,
+    stdout: "Profile changed, uploading to Nightscout\nnull\n{ status: 401, message: 'Unauthorized', description: 'Invalid/Missing' }",
+  });
+  const { baseUrl, close } = await startTestServer(db, spawnFn);
+  try {
+    const res = await fetch(`${baseUrl}/v1/analyses/${id}/stage`, {
+      method: "POST",
+      headers: AUTH_HEADERS,
+      body: JSON.stringify({ profile: VALID_PROFILE }),
+    });
+    assert.equal(res.status, 502);
+    assert.match((await res.json()).error, /401/);
+
+    const run = getRun(db, id);
+    assert.equal(run.staged_at, null, "a rejected Nightscout write must not be recorded as staged");
   } finally {
     await close();
   }
