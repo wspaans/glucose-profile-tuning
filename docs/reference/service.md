@@ -211,15 +211,17 @@ never the plain value.
 ## `src/stageRunner.js`
 
 ### `StageError`
-Thrown when `oref0-upload-profile` can't be run or fails. Route handlers
-map it to a `502` (upstream problem) rather than a `500`.
+Thrown when `oref0-upload-profile` can't be run, fails, or — see
+`runUploadProcess` below — exits 0 without its own output actually
+confirming Nightscout accepted the write. Route handlers map it to a `502`
+(upstream problem) rather than a `500`.
 
 ### `stageProfile(config, profile, options?, spawnFn?) -> Promise<string>`
 Runs `oref0-upload-profile` to write a merged profile into Nightscout
 (FR6), optionally issuing a Profile Switch treatment
 (`options.switchProfile`). Verified against the tool's real source
 (`openaps/oref0` v0.7.1's `bin/oref0-upload-profile.js`, the version pinned
-into the base image), not assumed — three things this settled:
+into the base image), not assumed — several things this settled:
 - The credential positional arg accepts the same sha1-hashed
   `NS_TOKEN`/`NS_API_SECRET` already used for `nightscout-autotune`
   (`jobRunner.js#buildEnv`) — resolves the "verify secret-vs-token
@@ -235,6 +237,17 @@ into the base image), not assumed — three things this settled:
   modifies whatever Nightscout currently reports as the *active* profile
   document, rather than adding a distinctly-named profile — see
   design-profile-tuning.md §3.3 for the full implication.
+- **Bugfix (2026-07-31)**: its upload `request()` callback only
+  `console.log`s the error/response body when Nightscout rejects the write
+  (e.g. a 401 from an under-scoped token) — it never sets a non-zero exit
+  code on that path. `runUploadProcess` (this file's internal helper)
+  therefore checks the captured output for the CLI's own confirmation
+  strings (`"Profile uploaded to Nightscout"` / `"Profiles match, no
+  upload needed"`, and — only when an upload actually happened —
+  `"Profile switch event sent to Nightscout"` if a switch was requested)
+  and throws `StageError` if exit code 0 arrives without one, rather than
+  trusting the exit code alone. Found via a real 401 in production; see
+  design-profile-tuning.md §3.3's inline note.
 
 Returns the CLI's combined stdout/stderr (tail), for surfacing e.g.
 "Profile uploaded to Nightscout" / "Profiles match, no upload needed" back

@@ -215,6 +215,25 @@ All endpoints (except `/healthz`) require `Authorization: Bearer
     (`fix-current-profile-source`, merged 2026-07-31, see
     `docs/reference/service.md`'s `runJob` entry) before this staging
     endpoint was built on top of it.
+  - **Bugfix (2026-07-31), reported live by the user (Gitea issue #7)**:
+    a stage that Nightscout actually *rejected* (401 Unauthorized, an
+    under-scoped `NS_TOKEN`/`NS_API_SECRET`) was reported to the frontend as
+    a success. Root cause, verified against the real source: the script's
+    upload `request()` callback only `console.log`s the error/response body
+    on a non-200 Nightscout response — it never calls `process.exit(1)` (or
+    exits at all) on that path, so the process still exits 0. Fixed in
+    `stageRunner.js#runUploadProcess`, which now checks the captured output
+    for the CLI's own confirmation strings (`"Profile uploaded to
+    Nightscout"` / `"Profiles match, no upload needed"`, plus `"Profile
+    switch event sent to Nightscout"` when a switch was requested) and
+    throws `StageError` if exit code 0 arrives without one — see
+    `docs/reference/service.md`'s `stageProfile` entry.
+    **If this recurs**: a 401 specifically (vs. some other failure) most
+    likely means the configured Nightscout token/secret on LXC 102 doesn't
+    actually carry write/`careportal` permission — worth checking directly
+    in Nightscout's Admin Tools, since this is also §5's still-open
+    "verify the `careportal` role actually permits profile writes" item,
+    now confirmed to matter in practice rather than just theoretically.
 - `GET /v1/profiles` — thin passthrough listing NS profile-store names, so the frontend can offer a dropdown instead of a free-text field for FR3's "select a current profile."
 - `GET /healthz` — liveness, no auth required (used by the frontend's connectivity check and Docker's own healthcheck).
 

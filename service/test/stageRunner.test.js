@@ -29,7 +29,10 @@ function fakeSpawn(behavior) {
 }
 
 test("stageProfile passes the bare filename + cwd, not an absolute path", async () => {
-  const spawnFn = fakeSpawn((child) => child.emit("close", 0));
+  const spawnFn = fakeSpawn((child) => {
+    child.stdout.emit("data", "Profile uploaded to Nightscout");
+    child.emit("close", 0);
+  });
 
   await stageProfile(BASE_CONFIG, PROFILE, {}, spawnFn);
 
@@ -47,6 +50,7 @@ test("stageProfile writes the profile as JSON into the child's cwd before spawni
   // `finally`, after this promise resolves).
   const spawnFn = fakeSpawn(async (child, options) => {
     writtenContent = await readFile(path.join(options.cwd, "profile.json"), "utf8");
+    child.stdout.emit("data", "Profile uploaded to Nightscout");
     child.emit("close", 0);
   });
 
@@ -56,7 +60,10 @@ test("stageProfile writes the profile as JSON into the child's cwd before spawni
 });
 
 test("stageProfile passes the sha1 hex digest of the token, not the plain value", async () => {
-  const spawnFn = fakeSpawn((child) => child.emit("close", 0));
+  const spawnFn = fakeSpawn((child) => {
+    child.stdout.emit("data", "Profile uploaded to Nightscout");
+    child.emit("close", 0);
+  });
 
   await stageProfile(BASE_CONFIG, PROFILE, {}, spawnFn);
 
@@ -67,7 +74,10 @@ test("stageProfile passes the sha1 hex digest of the token, not the plain value"
 });
 
 test("stageProfile prefers nsToken over nsApiSecret when both are configured", async () => {
-  const spawnFn = fakeSpawn((child) => child.emit("close", 0));
+  const spawnFn = fakeSpawn((child) => {
+    child.stdout.emit("data", "Profile uploaded to Nightscout");
+    child.emit("close", 0);
+  });
 
   await stageProfile({ ...BASE_CONFIG, nsApiSecret: "other-secret" }, PROFILE, {}, spawnFn);
 
@@ -76,7 +86,10 @@ test("stageProfile prefers nsToken over nsApiSecret when both are configured", a
 });
 
 test("stageProfile appends --switch only when switchProfile is true", async () => {
-  const spawnFn = fakeSpawn((child) => child.emit("close", 0));
+  const spawnFn = fakeSpawn((child) => {
+    child.stdout.emit("data", "Profile uploaded to Nightscout\nProfile switch event sent to Nightscout");
+    child.emit("close", 0);
+  });
 
   await stageProfile(BASE_CONFIG, PROFILE, { switchProfile: true }, spawnFn);
 
@@ -84,7 +97,10 @@ test("stageProfile appends --switch only when switchProfile is true", async () =
 });
 
 test("stageProfile omits --switch by default", async () => {
-  const spawnFn = fakeSpawn((child) => child.emit("close", 0));
+  const spawnFn = fakeSpawn((child) => {
+    child.stdout.emit("data", "Profile uploaded to Nightscout");
+    child.emit("close", 0);
+  });
 
   await stageProfile(BASE_CONFIG, PROFILE, {}, spawnFn);
 
@@ -100,6 +116,68 @@ test("stageProfile resolves with the CLI's output on exit code 0", async () => {
   const output = await stageProfile(BASE_CONFIG, PROFILE, {}, spawnFn);
 
   assert.match(output, /uploaded to Nightscout/);
+});
+
+test("stageProfile resolves when the profile was already identical (no upload needed)", async () => {
+  const spawnFn = fakeSpawn((child) => {
+    child.stdout.emit("data", "Profiles match, no upload needed");
+    child.emit("close", 0);
+  });
+
+  const output = await stageProfile(BASE_CONFIG, PROFILE, {}, spawnFn);
+
+  assert.match(output, /no upload needed/);
+});
+
+test("stageProfile rejects with StageError on exit code 0 when Nightscout rejected the upload (real 401 case)", async () => {
+  // Reproduces the exact output a user hit in production (2026-07-31):
+  // oref0-upload-profile's own upload request() callback only console.logs
+  // the error/response body on a non-200 Nightscout response — it never
+  // sets a non-zero exit code, so the child process still exits 0.
+  const spawnFn = fakeSpawn((child) => {
+    child.stdout.emit(
+      "data",
+      "Profile changed, uploading to Nightscout\nnull\n{ status: 401, message: 'Unauthorized', description: 'Invalid/Missing' }"
+    );
+    child.emit("close", 0);
+  });
+
+  await assert.rejects(() => stageProfile(BASE_CONFIG, PROFILE, {}, spawnFn), (err) => {
+    assert.ok(err instanceof StageError);
+    assert.match(err.message, /401/);
+    return true;
+  });
+});
+
+test("stageProfile rejects with StageError when the upload succeeds but the switch confirmation never arrives", async () => {
+  const spawnFn = fakeSpawn((child) => {
+    child.stdout.emit("data", "Profile uploaded to Nightscout\nSwitching profile\nnull\n{ status: 401 }");
+    child.emit("close", 0);
+  });
+
+  await assert.rejects(
+    () => stageProfile(BASE_CONFIG, PROFILE, { switchProfile: true }, spawnFn),
+    (err) => {
+      assert.ok(err instanceof StageError);
+      assert.match(err.message, /[Ss]witch/);
+      return true;
+    }
+  );
+});
+
+test("stageProfile does not require a switch confirmation when no upload was needed", async () => {
+  // Verified against real source: the upstream script's `--switch` handling
+  // is nested inside `if (do_upload)`, so it's never even attempted when
+  // the profile was already identical — this must not be flagged as a
+  // failure just because the switch marker is absent.
+  const spawnFn = fakeSpawn((child) => {
+    child.stdout.emit("data", "Profiles match, no upload needed");
+    child.emit("close", 0);
+  });
+
+  const output = await stageProfile(BASE_CONFIG, PROFILE, { switchProfile: true }, spawnFn);
+
+  assert.match(output, /no upload needed/);
 });
 
 test("stageProfile rejects with StageError and the output tail on a non-zero exit", async () => {
