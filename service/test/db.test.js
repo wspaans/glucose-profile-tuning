@@ -1,4 +1,8 @@
 import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import {
   createRun,
@@ -71,6 +75,7 @@ test("markStaged records the staged profile, switch flag, and decisions", () => 
     stagedProfile: { isf: 3.76 },
     switched: true,
     decisions: [{ slot: "isf", source: "suggested" }],
+    label: "Winter tuning",
   });
 
   const run = getRun(db, id);
@@ -78,6 +83,55 @@ test("markStaged records the staged profile, switch flag, and decisions", () => 
   assert.equal(JSON.parse(run.staged_profile_json).isf, 3.76);
   assert.equal(run.switched, 1);
   assert.equal(JSON.parse(run.staging_decisions_json)[0].source, "suggested");
+  assert.equal(run.staged_label, "Winter tuning");
+});
+
+test("markStaged stores a null label when none is given", () => {
+  const db = freshDb();
+  const id = createRun(db, { triggerType: "manual", days: 10 });
+  markStaged(db, id, { stagedProfile: { isf: 3.76 }, switched: false, decisions: null });
+
+  assert.equal(getRun(db, id).staged_label, null);
+});
+
+test("openDb adds staged_label to an analysis_runs table that predates the column", async (t) => {
+  // Simulates a database file persisted from before this column existed —
+  // CREATE TABLE IF NOT EXISTS alone would silently never add it, which is
+  // exactly what the guarded ALTER TABLE in openDb is for.
+  const dir = await mkdtemp(path.join(tmpdir(), "autotune-db-migration-test-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const dbPath = path.join(dir, "autotune.db");
+
+  const legacyDb = new DatabaseSync(dbPath);
+  legacyDb.exec(`
+    CREATE TABLE analysis_runs (
+      id TEXT PRIMARY KEY,
+      trigger_type TEXT NOT NULL,
+      status TEXT NOT NULL,
+      requested_at TEXT NOT NULL,
+      days INTEGER NOT NULL,
+      profile_name TEXT,
+      autosens_min REAL,
+      autosens_max REAL,
+      insulin_type TEXT,
+      min_5m_carb_impact REAL,
+      uam_as_basal INTEGER NOT NULL DEFAULT 0,
+      staged_at TEXT,
+      staged_profile_json TEXT,
+      switched INTEGER,
+      staging_decisions_json TEXT
+    )
+  `);
+  legacyDb.close();
+
+  const db = openDb(dbPath);
+  const id = createRun(db, { triggerType: "manual", days: 10 });
+  markStaged(db, id, { stagedProfile: { dia: 5 }, switched: false, decisions: null, label: "Winter tuning" });
+
+  assert.equal(getRun(db, id).staged_label, "Winter tuning");
+  // Windows keeps the file locked until closed, which would otherwise make
+  // the temp-dir cleanup in `t.after` above fail with EBUSY.
+  db.close();
 });
 
 test("listRuns returns newest-first and honours the trigger filter", () => {

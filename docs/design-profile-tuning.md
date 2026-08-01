@@ -124,6 +124,7 @@ A single SQLite table, `analysis_runs`:
 | `staged_profile_json` | TEXT (JSON), nullable | the final merged profile actually sent to NS |
 | `switched` | INTEGER (bool), nullable | whether `--switch` was used |
 | `staging_decisions_json` | TEXT (JSON), nullable | per-slot accept/reject/custom record, for FR7 audit trail |
+| `staged_label` | TEXT, nullable | optional free-text note set alongside staging (Gitea issue #8), own record-keeping only — never sent to Nightscout |
 
 Only one job may be `pending`/`running` at a time (LXC 102 is 1 core / 1GB —
 not built for concurrency); a second trigger while one is in flight gets
@@ -234,6 +235,18 @@ All endpoints (except `/healthz`) require `Authorization: Bearer
     in Nightscout's Admin Tools, since this is also §5's still-open
     "verify the `careportal` role actually permits profile writes" item,
     now confirmed to matter in practice rather than just theoretically.
+  - **Feature (2026-07-31, Gitea issue #8)**: users can attach an optional
+    free-text label to a staging action ("so I can keep track of what I
+    staged"), stored in a new `staged_label` column and shown on the
+    Geschiedenis page. Deliberately scoped as **our own audit trail only**,
+    not a rename of the Nightscout-side profile — the user was offered
+    both options and chose this one. `oref0-upload-profile` has no CLI flag
+    for a custom name (it hardcodes `"OpenAPS Autosync"`, see above), so
+    the alternative would have meant writing and maintaining a Nightscout
+    profile-document PATCH against real diabetes profile data ourselves —
+    exactly the class of code this section already chose not to
+    reimplement. See `docs/reference/service.md`'s `markStaged` entry and
+    `docs/reference/app.md`'s page 2/4 entries.
 - `GET /v1/profiles` — thin passthrough listing NS profile-store names, so the frontend can offer a dropdown instead of a free-text field for FR3's "select a current profile."
 - `GET /healthz` — liveness, no auth required (used by the frontend's connectivity check and Docker's own healthcheck).
 

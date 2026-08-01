@@ -57,13 +57,21 @@ service's only persistent state. Column reference:
 | `current_profile_json` / `proposed_profile_json` | oref0 pump-profile shape, set on `done` |
 | `recommendations_log` | verbatim `autotune_recommendations.log` text |
 | `staged_at` / `staged_profile_json` / `switched` / `staging_decisions_json` | set once FR6 staging succeeds |
+| `staged_label` | optional free-text note (Gitea issue #8), set alongside the other `staged_*` columns; own record-keeping only, never sent to Nightscout |
 
 ### `openDb(dbPath) -> Database`
 Opens (creating if needed) the SQLite file at `dbPath`, enables WAL mode,
 and applies the schema (`CREATE TABLE IF NOT EXISTS`, so calling this
 against an already-initialized file is a safe no-op on the schema itself).
 Pass `":memory:"` in tests for a throwaway database with no filesystem
-side effects.
+side effects. **Note**: `CREATE TABLE IF NOT EXISTS` only helps a genuinely
+fresh database — it does not add new columns to a table that already
+exists from a previous version of this schema. `staged_label` was added
+after this table's first deploy, so `openDb` also runs a guarded
+`ALTER TABLE ... ADD COLUMN` (checked via `PRAGMA table_info` first, since
+this Node's bundled SQLite, 3.53.1, doesn't support
+`ADD COLUMN IF NOT EXISTS`) — any future column addition needs the same
+treatment, not just a schema-string edit.
 
 ### `createRun(db, params) -> string`
 Inserts a new `pending` row from a `NewRunParams` object (trigger type,
@@ -102,11 +110,19 @@ short, user-facing reason (typically the tail of the CLI's stderr). This
 is what satisfies FR9's acceptance criterion that a failed nightly run
 must show a reason on the frontend.
 
-### `markStaged(db, id, { stagedProfile, switched, decisions })`
+### `markStaged(db, id, { stagedProfile, switched, decisions, label? })`
 Records a successful FR6 staging action against an already-`done` run: the
 final merged profile that was actually sent to Nightscout, whether
 `--switch` was used, and the per-slot accept/reject/custom decisions (for
-FR7's audit trail).
+FR7's audit trail). `label` (Gitea issue #8) is an optional user-supplied
+note stored purely for the Geschiedenis page's own record-keeping — it
+never reaches Nightscout, which always names the staged profile "OpenAPS
+Autosync" regardless (see design-profile-tuning.md §3.3). Deliberately
+*not* implemented as a rename of that Nightscout-side profile: doing so
+would mean writing and maintaining our own Nightscout profile-document
+PATCH against real diabetes profile data, exactly the class of code this
+project chose not to reimplement (§3.3) — the audit-trail-only label meets
+the actual stated need ("keep track of what I staged") without that risk.
 
 ## `src/jobRunner.js`
 

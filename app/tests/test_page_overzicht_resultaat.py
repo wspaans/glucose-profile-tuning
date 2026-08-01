@@ -217,8 +217,8 @@ def test_staging_success_sends_the_merged_profile_and_shows_the_cli_output(monke
     monkeypatch.setattr(service_client, "get_analysis", lambda job_id: DONE_JOB)
     captured = {}
 
-    def fake_stage(job_id, profile, switch=False, decisions=None):
-        captured.update(job_id=job_id, profile=profile, switch=switch, decisions=decisions)
+    def fake_stage(job_id, profile, switch=False, decisions=None, label=None):
+        captured.update(job_id=job_id, profile=profile, switch=switch, decisions=decisions, label=label)
         return {"id": job_id, "staged": True, "switched": switch, "output": "Profile uploaded to Nightscout"}
 
     monkeypatch.setattr(service_client, "stage_analysis", fake_stage)
@@ -259,13 +259,50 @@ def test_staging_failure_shows_error(monkeypatch):
     assert any("faalde" in e.value for e in at.error)
 
 
+def test_label_is_passed_through_to_stage_analysis(monkeypatch):
+    monkeypatch.setattr(service_client, "get_analysis", lambda job_id: DONE_JOB)
+    captured = {}
+
+    def fake_stage(job_id, profile, switch=False, decisions=None, label=None):
+        captured.update(label=label)
+        return {"id": job_id, "staged": True, "switched": switch, "output": ""}
+
+    monkeypatch.setattr(service_client, "stage_analysis", fake_stage)
+
+    at = _run(monkeypatch, job_id="run-123")
+    at.text_input[0].set_value("Winter tuning").run()
+    at.checkbox[0].check().run()
+    at.button[0].click().run()
+
+    assert not at.exception
+    assert captured["label"] == "Winter tuning"
+
+
+def test_empty_label_is_sent_as_none(monkeypatch):
+    monkeypatch.setattr(service_client, "get_analysis", lambda job_id: DONE_JOB)
+    captured = {}
+
+    def fake_stage(job_id, profile, switch=False, decisions=None, label=None):
+        captured.update(label=label)
+        return {"id": job_id, "staged": True, "switched": switch, "output": ""}
+
+    monkeypatch.setattr(service_client, "stage_analysis", fake_stage)
+
+    at = _run(monkeypatch, job_id="run-123")
+    at.checkbox[0].check().run()
+    at.button[0].click().run()
+
+    assert not at.exception
+    assert captured["label"] is None
+
+
 def test_switch_checkbox_is_passed_through_to_stage_analysis(monkeypatch):
     monkeypatch.setattr(service_client, "get_analysis", lambda job_id: DONE_JOB)
     captured = {}
     monkeypatch.setattr(
         service_client,
         "stage_analysis",
-        lambda job_id, profile, switch=False, decisions=None: captured.update(switch=switch)
+        lambda job_id, profile, switch=False, decisions=None, label=None: captured.update(switch=switch)
         or {"id": job_id, "staged": True, "switched": switch, "output": ""},
     )
 

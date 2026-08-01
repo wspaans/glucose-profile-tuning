@@ -141,6 +141,58 @@ test("POST /v1/analyses/:id/stage succeeds, records markStaged, and passes --swi
   }
 });
 
+test("POST /v1/analyses/:id/stage stores and returns an optional label (#8)", async () => {
+  const db = openDb(":memory:");
+  const id = doneRun(db);
+  const { baseUrl, close } = await startTestServer(db, fakeSpawn());
+  try {
+    const res = await fetch(`${baseUrl}/v1/analyses/${id}/stage`, {
+      method: "POST",
+      headers: AUTH_HEADERS,
+      body: JSON.stringify({ profile: VALID_PROFILE, label: "Winter tuning" }),
+    });
+    assert.equal(res.status, 200);
+    assert.equal((await res.json()).label, "Winter tuning");
+    assert.equal(getRun(db, id).staged_label, "Winter tuning");
+  } finally {
+    await close();
+  }
+});
+
+test("POST /v1/analyses/:id/stage treats an empty-string label as no label", async () => {
+  const db = openDb(":memory:");
+  const id = doneRun(db);
+  const { baseUrl, close } = await startTestServer(db, fakeSpawn());
+  try {
+    const res = await fetch(`${baseUrl}/v1/analyses/${id}/stage`, {
+      method: "POST",
+      headers: AUTH_HEADERS,
+      body: JSON.stringify({ profile: VALID_PROFILE, label: "" }),
+    });
+    assert.equal(res.status, 200);
+    assert.equal(getRun(db, id).staged_label, null);
+  } finally {
+    await close();
+  }
+});
+
+test("POST /v1/analyses/:id/stage rejects a non-string label", async () => {
+  const db = openDb(":memory:");
+  const id = doneRun(db);
+  const { baseUrl, close } = await startTestServer(db, fakeSpawn());
+  try {
+    const res = await fetch(`${baseUrl}/v1/analyses/${id}/stage`, {
+      method: "POST",
+      headers: AUTH_HEADERS,
+      body: JSON.stringify({ profile: VALID_PROFILE, label: 42 }),
+    });
+    assert.equal(res.status, 400);
+    assert.match((await res.json()).error, /label/);
+  } finally {
+    await close();
+  }
+});
+
 test("POST /v1/analyses/:id/stage returns 502 with the CLI's output when oref0-upload-profile fails", async () => {
   const db = openDb(":memory:");
   const id = doneRun(db);

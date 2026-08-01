@@ -85,6 +85,16 @@ def test_staged_column_reflects_switched_state(monkeypatch):
             assert row["Staged"] == by_id_staged["run-3"]
 
 
+def test_label_column_shows_the_staged_label_or_a_dash(monkeypatch):
+    labeled = {**MANUAL_DONE, "staged_label": "Winter tuning"}
+    at = _run(monkeypatch, [labeled, NIGHTLY_DONE_UNSTAGED])
+
+    rows = at.dataframe[0].value.to_dict("records")
+    by_date = {row["Datum"]: row["Label"] for row in rows}
+    assert by_date[labeled["requested_at"][:16].replace("T", " ")] == "Winter tuning"
+    assert by_date[NIGHTLY_DONE_UNSTAGED["requested_at"][:16].replace("T", " ")] == "—"
+
+
 def test_filtering_to_nightly_only_excludes_the_manual_run(monkeypatch):
     at = _run(monkeypatch, [MANUAL_DONE, NIGHTLY_FAILED])
 

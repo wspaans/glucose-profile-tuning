@@ -231,22 +231,32 @@ def test_stage_analysis_returns_payload_and_sends_the_full_body(monkeypatch):
     monkeypatch.setattr(sc.requests, "post", fn)
 
     profile = {"dia": 5, "basalprofile": []}
-    result = sc.stage_analysis("run-1", profile, switch=True, decisions=[{"time": "00:00"}])
+    result = sc.stage_analysis("run-1", profile, switch=True, decisions=[{"time": "00:00"}], label="Winter tuning")
 
     assert result == {"id": "run-1", "staged": True, "switched": True, "output": "ok"}
     call = fn.calls[0]
     assert call["args"][0] == "http://example.com/v1/analyses/run-1/stage"
-    assert call["kwargs"]["json"] == {"profile": profile, "switch": True, "decisions": [{"time": "00:00"}]}
+    assert call["kwargs"]["json"] == {
+        "profile": profile,
+        "switch": True,
+        "decisions": [{"time": "00:00"}],
+        "label": "Winter tuning",
+    }
 
 
-def test_stage_analysis_defaults_switch_to_false_and_decisions_to_none(monkeypatch):
+def test_stage_analysis_defaults_switch_to_false_decisions_to_none_and_label_to_none(monkeypatch):
     _configure(monkeypatch)
     fn = _recording(FakeResponse({"id": "run-1", "staged": True, "switched": False, "output": ""}))
     monkeypatch.setattr(sc.requests, "post", fn)
 
     sc.stage_analysis("run-1", {"dia": 5})
 
-    assert fn.calls[0]["kwargs"]["json"] == {"profile": {"dia": 5}, "switch": False, "decisions": None}
+    assert fn.calls[0]["kwargs"]["json"] == {
+        "profile": {"dia": 5},
+        "switch": False,
+        "decisions": None,
+        "label": None,
+    }
 
 
 def test_stage_analysis_raises_a_clear_error_on_409(monkeypatch):

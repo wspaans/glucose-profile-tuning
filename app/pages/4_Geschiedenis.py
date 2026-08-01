@@ -1,6 +1,9 @@
 """
 Pagina 4: geschiedenis (FR7) — audit trail van alle analyses (handmatig en
-nachtelijk), filterbaar op trigger/status, met staged/geactiveerd-status.
+nachtelijk), filterbaar op trigger/status, met staged/geactiveerd-status en
+het optionele eigen label dat bij het staged is meegegeven (Gitea issue
+#8) — puur voor eigen overzicht, dit label bestaat alleen hier en in
+`analysis_runs.staged_label`, nooit in Nightscout zelf.
 
 Dit *is* de audit trail (docs/design-profile-tuning.md §4.2, punt 5): elke
 run en elke staging-beslissing staat al als rij in autotune-service's
@@ -53,7 +56,7 @@ if not filtered:
     st.stop()
 
 
-def _staged_label(run: dict) -> str:
+def _staged_status(run: dict) -> str:
     if not run.get("staged_at"):
         return "—"
     return "Staged + geactiveerd" if run.get("switched") else "Staged"
@@ -65,7 +68,8 @@ rows = [
         "Trigger": TRIGGER_LABELS.get(run["trigger_type"], run["trigger_type"]),
         "Status": STATUS_LABELS.get(run["status"], run["status"]),
         "Dagen": run["days"],
-        "Staged": _staged_label(run),
+        "Staged": _staged_status(run),
+        "Label": run.get("staged_label") or "—",
         "id": run["id"],
     }
     for run in filtered
@@ -73,7 +77,7 @@ rows = [
 
 st.dataframe(
     rows,
-    column_order=["Datum", "Trigger", "Status", "Dagen", "Staged"],
+    column_order=["Datum", "Trigger", "Status", "Dagen", "Staged", "Label"],
     hide_index=True,
 )
 

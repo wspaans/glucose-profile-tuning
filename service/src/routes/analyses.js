@@ -95,9 +95,10 @@ export function analysesRouter(db, config, spawnFn) {
         stagedProfile: parsed.value.profile,
         switched: parsed.value.switch,
         decisions: parsed.value.decisions,
+        label: parsed.value.label,
       });
       logger.info({ id: req.params.id, switched: parsed.value.switch }, "stage.done");
-      res.json({ id: req.params.id, staged: true, switched: parsed.value.switch, output });
+      res.json({ id: req.params.id, staged: true, switched: parsed.value.switch, label: parsed.value.label, output });
     } catch (err) {
       if (err instanceof StageError) {
         logger.error({ id: req.params.id, error: err.message }, "stage.failed");
@@ -179,15 +180,18 @@ export function parseAnalysisRequest(body) {
  * rather than the failure it actually is. `decisions` is accepted as
  * opaque audit data (FR7) — not validated beyond "was one provided."
  *
+ * `label` (Gitea issue #8) is an optional free-text note stored only in
+ * this service's own database for the Geschiedenis page.
+ *
  * @param {unknown} body
- * @returns {{ ok: true, value: { profile: object, switch: boolean, decisions: unknown } } | { ok: false, error: string }}
+ * @returns {{ ok: true, value: { profile: object, switch: boolean, decisions: unknown, label: string | null } } | { ok: false, error: string }}
  */
 export function parseStageRequest(body) {
   if (typeof body !== "object" || body === null) {
     return { ok: false, error: "request body must be a JSON object" };
   }
 
-  const { profile, switch: switchProfile, decisions } = body;
+  const { profile, switch: switchProfile, decisions, label } = body;
 
   if (typeof profile !== "object" || profile === null) {
     return { ok: false, error: "profile must be a JSON object" };
@@ -198,8 +202,14 @@ export function parseStageRequest(body) {
   if (switchProfile !== undefined && typeof switchProfile !== "boolean") {
     return { ok: false, error: "switch must be a boolean" };
   }
+  if (label !== undefined && label !== null && typeof label !== "string") {
+    return { ok: false, error: "label must be a string" };
+  }
 
-  return { ok: true, value: { profile, switch: switchProfile ?? false, decisions: decisions ?? null } };
+  return {
+    ok: true,
+    value: { profile, switch: switchProfile ?? false, decisions: decisions ?? null, label: label || null },
+  };
 }
 
 /**
