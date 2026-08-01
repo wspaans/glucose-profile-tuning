@@ -230,11 +230,10 @@ All endpoints (except `/healthz`) require `Authorization: Bearer
     throws `StageError` if exit code 0 arrives without one — see
     `docs/reference/service.md`'s `stageProfile` entry.
     **If this recurs**: a 401 specifically (vs. some other failure) most
-    likely means the configured Nightscout token/secret on LXC 102 doesn't
-    actually carry write/`careportal` permission — worth checking directly
-    in Nightscout's Admin Tools, since this is also §5's still-open
-    "verify the `careportal` role actually permits profile writes" item,
-    now confirmed to matter in practice rather than just theoretically.
+    likely means the configured token/secret on LXC 102 lacks
+    `api:profile:create` — this is exactly what happened next (see §5,
+    resolved 2026-08-01): a plain `careportal`-role token doesn't cover
+    profile writes on real Nightscout, only `api:treatments:create`.
   - **Feature (2026-07-31, Gitea issue #8)**: users can attach an optional
     free-text label to a staging action ("so I can keep track of what I
     staged"), stored in a new `staged_label` column and shown on the
@@ -369,15 +368,43 @@ note on why `carb_ratio` in particular can't be a per-hour comparison.
 ## 5. Nightscout token (NFR2)
 
 A new Subject/Access Token created in Nightscout's Admin Tools, distinct from
-`glucose-dashboard`'s existing read-only token. Role: **`careportal`** — the
-conventional Nightscout role that grants treatment and profile writes on top
-of read access (vs. `readable`, read-only, or `admin`, full control this
-doesn't need). **To confirm during implementation**: exact role-string
-behavior can vary slightly by Nightscout version — verify a `careportal`-role
-token can actually write `/api/v1/profile` on this specific instance before
-relying on it, rather than assuming the classic-NS role semantics hold
-exactly. Only `autotune-service`'s environment ever holds this token; it is
-never sent to or stored in the browser/frontend.
+`glucose-dashboard`'s existing read-only token. Only `autotune-service`'s
+environment ever holds this token; it is never sent to or stored in the
+browser/frontend.
+
+**Resolved (2026-08-01), against the real Nightscout instance, not
+assumed**: the original plan here (role: `careportal`) turned out wrong.
+The user hit a live 401 staging a profile (Gitea issue #7) with a
+`careportal`-role token, confirmed against real
+`nightscout/cgm-remote-monitor` source
+(`lib/authorization/storage.js#defaultRoles`):
+
+```js
+{ name: 'careportal', permissions: [ 'api:treatments:create' ] }
+```
+
+`careportal`'s default permission set is **treatments-only** — it was
+never meant to cover profile writes. `POST /api/v1/profile` requires the
+separate `api:profile:create` permission (`lib/api/profile/index.js`; the
+whole profile router additionally gates on `api:profile:read`), which no
+built-in role except `admin` (`permissions: ['*']`) includes by default.
+The user confirmed an `admin`-role token *does* stage successfully — but
+`admin` grants unrestricted instance control, exactly the blast radius
+this section originally chose to avoid, so it's not the recommended fix.
+
+**Actual guidance**: create a custom Nightscout role (e.g.
+`autotune-profile-writer`, via Admin Tools → Roles) with exactly:
+
+- `api:profile:read`
+- `api:profile:create`
+- `api:treatments:create` (keeps `--switch`'s Profile Switch event
+  working, same permission `careportal` already provided)
+
+and assign it to `autotune-service`'s token instead of `careportal`. No
+code changes were needed for this — `oref0-upload-profile`'s auth-header
+construction was already correct (confirmed by re-reading its source
+during the same investigation); this was purely a Nightscout-side
+permission gap.
 
 ## 6. Data requirements — resolved vs. the original doc
 
@@ -427,9 +454,10 @@ New Gitea repo `glucose-profile-tuning`, pipeline modeled on
   after the fact.
 
 New secrets/variables to provision (mirroring the existing dashboard's
-setup): SSH deploy credentials for both target hosts, the new NS
-`careportal` token, and a freshly generated `AUTOTUNE_SERVICE_API_KEY`
-shared between the two new containers.
+setup): SSH deploy credentials for both target hosts, the new NS token
+(custom `autotune-profile-writer` role — see §5, not `careportal`), and a
+freshly generated `AUTOTUNE_SERVICE_API_KEY` shared between the two new
+containers.
 
 ## 9. Implementation phasing
 
@@ -453,9 +481,11 @@ each phase is a separate PR, merged only once green:
 
 ## 10. Open items carried into implementation (not blocking doc approval)
 
-- Verify `oref0-upload-profile`'s secret-vs-token argument behavior (§3.3).
-- Verify the `careportal` role actually permits profile writes on this NS
-  version before building against it (§5).
+- **Resolved (§3.3)**: verified `oref0-upload-profile`'s secret-vs-token
+  argument behavior against real source.
+- **Resolved (§5, 2026-08-01)**: verified `careportal` does *not* permit
+  profile writes on this Nightscout version — needs a custom role with
+  `api:profile:read`/`api:profile:create` instead.
 - Confirm the default `NIGHTLY_AUTOTUNE_DAYS=7` after watching real output
   for a week or two; it's a tunable, not a fixed clinical constant (§3.4).
 - **Resolved during Phase 0**: the base image
