@@ -30,6 +30,18 @@
 # only host this service ever talks to is NS_HOST, an operator-set env var,
 # never request input — so there's no reachable attacker-controlled input
 # for this service to bypass a check on.
+#
+# Also added CVE-2026-69152 (npm `brace-expansion` — DoS via unbounded
+# intermediate arrays in expand(), bypassing CVE-2026-14257's fix, itself
+# already on this list). `brace-expansion` *is* present in
+# service/package-lock.json, but only as a `dev: true` transitive dep of
+# `eslint`, and the Dockerfile installs with `npm install --omit=dev` — it
+# never ships in the built image. Confirmed against the real
+# nightscout-autotune/oref0-upload-profile source (2026-08-06) that neither
+# calls `glob`/`minimatch`/`brace-expansion` at runtime, so any finding
+# Trivy reports for this must be the base image's own npm-CLI-adjacent
+# tooling (same category already covered by the header rationale above),
+# not something a request to this service can ever reach.
 
 # Flat, complete list (not split by OS/library — an earlier hand-split
 # version accidentally dropped CVE-2025-64756; keep this as one list sourced
@@ -83,5 +95,6 @@ CVE-2026-56408
 CVE-2026-59869
 CVE-2026-59873
 CVE-2026-59874
+CVE-2026-69152
 CVE-2026-69192
 GHSA-5c6j-r48x-rmvq

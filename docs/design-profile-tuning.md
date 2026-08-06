@@ -506,10 +506,10 @@ each phase is a separate PR, merged only once green:
 - **Resolved during Phase 0**: the base image
   (`ghcr.io/houthacker/nightscout-autotune:latest`) carries HIGH/CRITICAL
   Trivy findings of its own (98 as of the 2026-07-28 review: 27 Alpine OS
-  packages, 71 in its bundled Node toolkit; one more, CVE-2026-69192,
-  followed on 2026-08-06) — none from our own added code, and the image
-  publishes no other tag to move to. Documented and scoped out via
-  `service/.trivyignore` (dated, with rationale per finding as needed)
+  packages, 71 in its bundled Node toolkit; two more, CVE-2026-69192 and
+  CVE-2026-69152, followed on 2026-08-06) — none from our own added code,
+  and the image publishes no other tag to move to. Documented and scoped
+  out via `service/.trivyignore` (dated, with rationale per finding as needed)
   rather than blocking the pipeline indefinitely or risking FR1's validated
   toolkit behavior by bumping its pinned dependencies ourselves. Re-review
   whenever the upstream image changes.
