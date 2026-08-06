@@ -72,14 +72,15 @@ _render_scalar("DIA", compare_dia(current, proposed), "uur", decimals=1)
 _render_scalar("Koolhydraatratio", compare_carb_ratio(current, proposed), "g/U")
 
 
-def _render_schedule(title: str, rows: list[dict], unit: str) -> None:
+def _render_schedule(title: str, rows: list[dict], unit: str, decimals: int = 3) -> None:
     st.subheader(title)
+    number_format = f"%.{decimals}f"
     st.dataframe(
         rows,
         column_config={
             "time": st.column_config.TextColumn("Tijd"),
-            "current": st.column_config.NumberColumn(f"Huidig ({unit})", format="%.3f"),
-            "proposed": st.column_config.NumberColumn(f"Voorstel ({unit})", format="%.3f"),
+            "current": st.column_config.NumberColumn(f"Huidig ({unit})", format=number_format),
+            "proposed": st.column_config.NumberColumn(f"Voorstel ({unit})", format=number_format),
             "changed": st.column_config.CheckboxColumn("Gewijzigd"),
         },
         column_order=["time", "current", "proposed", "changed"],
@@ -88,7 +89,10 @@ def _render_schedule(title: str, rows: list[dict], unit: str) -> None:
 
 
 _render_schedule("Basaalschema", compare_basal(current, proposed), "U/uur")
-_render_schedule("ISF-schema", compare_isf(current, proposed), "mg/dL/U")
+# ISF getoond met 1 decimaal (Gitea #14): 3 decimalen mg/dL/U-precisie is
+# geen zinvolle informatie en oref0-upload-profile rondt bij het staged
+# sturen zelf ook af naar 1 decimaal (mmol) resp. een heel getal (mg/dl).
+_render_schedule("ISF-schema", compare_isf(current, proposed), "mg/dL/U", decimals=1)
 
 with st.expander("Ruwe aanbevelingen (autotune_recommendations.log)"):
     st.text(job.get("recommendations_log") or "Geen log beschikbaar.")
@@ -162,6 +166,7 @@ def _render_decision_grid(
     *,
     show_time: bool = True,
     absolute_jump_threshold: float | None = None,
+    decimals: int = 3,
 ) -> list[dict]:
     """Render een bewerkbare grid; geef de (ge-synchroniseerde) rijen terug
     voor gebruik in de uiteindelijke beslissingen.
@@ -184,15 +189,16 @@ def _render_decision_grid(
         row["large_jump"] = is_large_jump(row["current"], row["waarde"], absolute_threshold=absolute_jump_threshold)
 
     column_order = (["time"] if show_time else []) + ["current", "proposed", "large_jump", "bron", "waarde"]
+    number_format = f"%.{decimals}f"
     st.data_editor(
         st.session_state[state_key],
         column_config={
             "time": st.column_config.TextColumn("Tijd", disabled=True),
-            "current": st.column_config.NumberColumn(f"Huidig ({unit})", disabled=True, format="%.3f"),
-            "proposed": st.column_config.NumberColumn(f"Voorstel ({unit})", disabled=True, format="%.3f"),
+            "current": st.column_config.NumberColumn(f"Huidig ({unit})", disabled=True, format=number_format),
+            "proposed": st.column_config.NumberColumn(f"Voorstel ({unit})", disabled=True, format=number_format),
             "large_jump": st.column_config.CheckboxColumn("Grote sprong", disabled=True),
             "bron": st.column_config.SelectboxColumn("Bron", options=BRON_OPTIONS, required=True),
-            "waarde": st.column_config.NumberColumn("Definitieve waarde", step=0.01, format="%.3f"),
+            "waarde": st.column_config.NumberColumn("Definitieve waarde", step=0.01, format=number_format),
         },
         column_order=column_order,
         hide_index=True,
@@ -219,7 +225,9 @@ basal_rows = _render_decision_grid(
 )
 
 st.subheader("ISF-schema")
-isf_rows = _render_decision_grid(f"stage_isf_{job_id}", _initial_rows(compare_isf(current, proposed)), "mg/dL/U")
+isf_rows = _render_decision_grid(
+    f"stage_isf_{job_id}", _initial_rows(compare_isf(current, proposed)), "mg/dL/U", decimals=1
+)
 
 st.subheader("Koolhydraatratio en DIA")
 col1, col2 = st.columns(2)

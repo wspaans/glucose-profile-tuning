@@ -284,6 +284,15 @@ against specific rows is deferred, not attempted here). ISF's unit is
 hardcoded `"mg/dL/U"`, not read from the profile — see `compare_isf`'s
 reference entry above for why.
 
+**ISF display precision (bugfix, Gitea #14, 2026-08-06)**: `_render_schedule`
+and `_render_decision_grid` both gained an optional `decimals` parameter
+(default `3`, unchanged for basal) so the ISF table/grid can pass
+`decimals=1` — 3-decimal mg/dL/U precision read as noise to the user, and
+`oref0-upload-profile` rounds to at most 1 decimal on the actual write
+anyway (see `merge_profile`'s `ISF_UNIT_FOR_UPLOAD` entry), so showing more
+here was misleadingly precise. Display-only change — the underlying float
+values passed to `merge_profile`/staging are untouched.
+
 ### Staging section (FR5, FR6, FR8)
 
 Below the read-only comparison, the rest of the page is four editable
