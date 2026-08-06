@@ -261,6 +261,14 @@ All endpoints (except `/healthz`) require `Authorization: Bearer
     average — there's no per-slot carb-ratio schedule in this profile shape
     to begin with), so keeping that one entry in sync with the scalar is
     sufficient. See `docs/reference/app.md`'s `merge_profile` entry.
+  - **Bugfix (2026-08-06), reported live by the user (Gitea issue #14)**:
+    the ISF table/grid on "Overzicht resultaat" showed 3 decimal places of
+    mg/dL/U precision, which isn't meaningful — `oref0-upload-profile`
+    itself rounds to at most 1 decimal on the actual write (see §5's ISF
+    notes). Display-only fix: `_render_schedule`/`_render_decision_grid`
+    now accept a `decimals` parameter, ISF passes `decimals=1`; the
+    underlying float values used for staging are unchanged. See
+    `docs/reference/app.md`'s page 2 entry.
 - `GET /v1/profiles` — thin passthrough listing NS profile-store names, so the frontend can offer a dropdown instead of a free-text field for FR3's "select a current profile."
 - `GET /healthz` — liveness, no auth required (used by the frontend's connectivity check and Docker's own healthcheck).
 
