@@ -91,6 +91,15 @@ def merge_profile(current: dict, _proposed: dict, decisions: dict) -> dict:
     )
     merged["isfProfile"]["units"] = ISF_UNIT_FOR_UPLOAD
     merged["carb_ratio"] = _merge_scalar(current.get("carb_ratio"), decisions.get("carb_ratio"))
+    # oref0-upload-profile.js builds Nightscout's `carbratio` array from
+    # `carb_ratios.schedule[].ratio`, never from the top-level `carb_ratio`
+    # scalar above — confirmed against the real script source (2026-08-06).
+    # `profile_converter.js#ns_to_oaps` always produces exactly one schedule
+    # entry (a single day-wide weighted average, see its own comment), so
+    # keeping that one entry in sync with the scalar is sufficient; without
+    # this, a changed carb ratio would still upload the old value (#12).
+    for entry in merged.get("carb_ratios", {}).get("schedule", []):
+        entry["ratio"] = merged["carb_ratio"]
     merged["dia"] = _merge_scalar(current.get("dia"), decisions.get("dia"))
 
     return merged

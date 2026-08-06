@@ -192,6 +192,17 @@ the raw mg/dL/U-scale ISF value straight into a mmol-configured Nightscout,
 unconverted (~18x off). Setting an explicit, non-"mmol" unit string here
 is what makes that conversion actually fire.
 
+Also keeps `carb_ratios.schedule[].ratio` in sync with the merged
+`carb_ratio` scalar (bugfix, Gitea #12, 2026-08-06). Confirmed against the
+real `oref0-upload-profile.js` source: it builds Nightscout's `carbratio`
+array from `profiledata.carb_ratios.schedule[]` and never reads the
+top-level `carb_ratio` field at all — a merge that only updated the scalar
+silently uploaded the *old* ratio every time. `profile_converter.js`'s
+`ns_to_oaps` always produces exactly one `schedule` entry (a single
+day-wide weighted average — see its own source comment), so overwriting
+that one entry's `ratio` is sufficient; no per-slot carb-ratio schedule
+exists in this profile shape to lose.
+
 ### `is_large_jump(current_value, proposed_value, *, relative_threshold=0.20, absolute_threshold=None) -> bool`
 FR8's "unusually large jump" check. Per
 [design-profile-tuning.md §4.2](../design-profile-tuning.md): "20%

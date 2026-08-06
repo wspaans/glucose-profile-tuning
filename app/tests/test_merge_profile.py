@@ -5,6 +5,7 @@ from merge_profile import ISF_UNIT_FOR_UPLOAD, is_large_jump, merge_profile
 CURRENT = {
     "dia": 5.5,
     "carb_ratio": 9.5,
+    "carb_ratios": {"first": 1, "units": "grams", "schedule": [{"i": 0, "offset": 0, "ratio": 9.5, "start": "00:00:00"}]},
     "basalprofile": [
         {"i": 0, "time": "00:00", "start": "00:00:00", "minutes": 0, "value": 1.06, "rate": 1.06},
         {"i": 1, "time": "01:00", "start": "01:00:00", "minutes": 60, "value": 1.08, "rate": 1.08},
@@ -77,6 +78,24 @@ def test_merge_profile_merges_carb_ratio_and_dia_scalars():
 
     assert merged["carb_ratio"] == 7.817
     assert merged["dia"] == 6.0
+
+
+def test_merge_profile_keeps_carb_ratios_schedule_in_sync_with_the_scalar():
+    # Regression test (#12): oref0-upload-profile.js reads Nightscout's
+    # carbratio array from carb_ratios.schedule[], not from the top-level
+    # carb_ratio scalar -- a changed ratio must land in both or the old
+    # value silently stays in what actually gets uploaded.
+    decisions = {"carb_ratio": {"source": "suggested", "value": 7.817}}
+
+    merged = merge_profile(CURRENT, PROPOSED, decisions)
+
+    assert merged["carb_ratios"]["schedule"][0]["ratio"] == 7.817
+
+
+def test_merge_profile_with_no_carb_ratio_decision_leaves_schedule_matching_current():
+    merged = merge_profile(CURRENT, PROPOSED, {})
+
+    assert merged["carb_ratios"]["schedule"][0]["ratio"] == 9.5
 
 
 def test_merge_profile_passes_through_fields_the_ui_never_touches():
