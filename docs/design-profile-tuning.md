@@ -246,6 +246,21 @@ All endpoints (except `/healthz`) require `Authorization: Bearer
     exactly the class of code this section already chose not to
     reimplement. See `docs/reference/service.md`'s `markStaged` entry and
     `docs/reference/app.md`'s page 2/4 entries.
+  - **Bugfix (2026-08-06), reported live by the user (Gitea issue #12)**: a
+    changed carb ratio was never actually written to Nightscout — the old
+    value stayed, even though the write itself succeeded (no error). Root
+    cause, verified against the real `oref0-upload-profile.js` source: it
+    builds Nightscout's `carbratio` array from `profiledata.carb_ratios
+    .schedule[].ratio`, and never reads the top-level `carb_ratio` scalar at
+    all. `merge_profile()` only updated that scalar, so `carb_ratios
+    .schedule` silently kept shipping `current`'s old ratio on every stage.
+    Fixed in `app/merge_profile.py#merge_profile`, which now also
+    overwrites `carb_ratios.schedule[].ratio` to match. Safe because
+    `nightscout-autotune`'s `profile_converter.js#ns_to_oaps` always
+    produces exactly one `schedule` entry (a single day-wide weighted
+    average — there's no per-slot carb-ratio schedule in this profile shape
+    to begin with), so keeping that one entry in sync with the scalar is
+    sufficient. See `docs/reference/app.md`'s `merge_profile` entry.
 - `GET /v1/profiles` — thin passthrough listing NS profile-store names, so the frontend can offer a dropdown instead of a free-text field for FR3's "select a current profile."
 - `GET /healthz` — liveness, no auth required (used by the frontend's connectivity check and Docker's own healthcheck).
 
