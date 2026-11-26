@@ -76,7 +76,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Build Docker image
-        run: docker build -t gitea.zb-kw.duckdns.org/willemjan/autotune-service:${{ gitea.sha }} service
+        run: docker build -t gitea.labzand.com/willemjan/autotune-service:${{ gitea.sha }} service
 
       - name: Trivy scan
         # v0.25.0 gepind om dezelfde reden als in glucose-dashboard's pipeline:
@@ -87,7 +87,7 @@ jobs:
         # (npm audit op service/ is schoon).
         uses: aquasecurity/trivy-action@v0.25.0
         with:
-          image-ref: gitea.zb-kw.duckdns.org/willemjan/autotune-service:${{ gitea.sha }}
+          image-ref: gitea.labzand.com/willemjan/autotune-service:${{ gitea.sha }}
           format: table
           exit-code: "1"
           ignore-unfixed: true
@@ -96,13 +96,13 @@ jobs:
           trivyignores: service/.trivyignore
 
       - name: Login bij Gitea-registry
-        run: echo "${{ secrets.REGISTRY_TOKEN }}" | docker login gitea.zb-kw.duckdns.org -u willemjan --password-stdin
+        run: echo "${{ secrets.REGISTRY_TOKEN }}" | docker login gitea.labzand.com -u willemjan --password-stdin
 
       - name: Tag en push
         run: |
-          docker tag gitea.zb-kw.duckdns.org/willemjan/autotune-service:${{ gitea.sha }} gitea.zb-kw.duckdns.org/willemjan/autotune-service:latest
-          docker push gitea.zb-kw.duckdns.org/willemjan/autotune-service:${{ gitea.sha }}
-          docker push gitea.zb-kw.duckdns.org/willemjan/autotune-service:latest
+          docker tag gitea.labzand.com/willemjan/autotune-service:${{ gitea.sha }} gitea.labzand.com/willemjan/autotune-service:latest
+          docker push gitea.labzand.com/willemjan/autotune-service:${{ gitea.sha }}
+          docker push gitea.labzand.com/willemjan/autotune-service:latest
 
   # ---------------------------------------------------------------------
   # 3b. autotune-app image bouwen + Trivy + push
@@ -114,12 +114,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Build Docker image
-        run: docker build -t gitea.zb-kw.duckdns.org/willemjan/autotune-app:${{ gitea.sha }} app
+        run: docker build -t gitea.labzand.com/willemjan/autotune-app:${{ gitea.sha }} app
 
       - name: Trivy scan
         uses: aquasecurity/trivy-action@v0.25.0
         with:
-          image-ref: gitea.zb-kw.duckdns.org/willemjan/autotune-app:${{ gitea.sha }}
+          image-ref: gitea.labzand.com/willemjan/autotune-app:${{ gitea.sha }}
           format: table
           exit-code: "1"
           ignore-unfixed: true
@@ -127,46 +127,50 @@ jobs:
           severity: CRITICAL,HIGH
 
       - name: Login bij Gitea-registry
-        run: echo "${{ secrets.REGISTRY_TOKEN }}" | docker login gitea.zb-kw.duckdns.org -u willemjan --password-stdin
+        run: echo "${{ secrets.REGISTRY_TOKEN }}" | docker login gitea.labzand.com -u willemjan --password-stdin
 
       - name: Tag en push
         run: |
-          docker tag gitea.zb-kw.duckdns.org/willemjan/autotune-app:${{ gitea.sha }} gitea.zb-kw.duckdns.org/willemjan/autotune-app:latest
-          docker push gitea.zb-kw.duckdns.org/willemjan/autotune-app:${{ gitea.sha }}
-          docker push gitea.zb-kw.duckdns.org/willemjan/autotune-app:latest
+          docker tag gitea.labzand.com/willemjan/autotune-app:${{ gitea.sha }} gitea.labzand.com/willemjan/autotune-app:latest
+          docker push gitea.labzand.com/willemjan/autotune-app:${{ gitea.sha }}
+          docker push gitea.labzand.com/willemjan/autotune-app:latest
 
   # ---------------------------------------------------------------------
-  # 4a. Deploy autotune-service — SSH naar LXC 102
+  # 4. Deploy (GitOps) — bump beide image-tags in cluster-repo + Argo CD refresh
   # ---------------------------------------------------------------------
-  deploy-service:
+  deploy:
     runs-on: ubuntu-latest
-    needs: build-and-scan-service
+    needs: [build-and-scan-service, build-and-scan-app]
     steps:
-      - name: Deploy via SSH
-        uses: appleboy/ssh-action@v1
+      - name: Checkout cluster repo
+        uses: actions/checkout@v4
         with:
-          host: ${{ secrets.DEPLOY_HOST_SERVICE }}
-          username: ${{ secrets.DEPLOY_USER }}
-          key: ${{ secrets.DEPLOY_SSH_KEY }}
-          script: |
-            cd /opt/autotune-service
-            docker compose pull
-            docker compose up -d
+          repository: willemjan/cluster
+          token: ${{ secrets.CLUSTER_REPO_TOKEN }}
 
-  # ---------------------------------------------------------------------
-  # 4b. Deploy autotune-app — SSH naar LXC 120 (naast glucose-dashboard)
-  # ---------------------------------------------------------------------
-  deploy-app:
-    runs-on: ubuntu-latest
-    needs: build-and-scan-app
-    steps:
-      - name: Deploy via SSH
-        uses: appleboy/ssh-action@v1
-        with:
-          host: ${{ secrets.DEPLOY_HOST_APP }}
-          username: ${{ secrets.DEPLOY_USER }}
-          key: ${{ secrets.DEPLOY_SSH_KEY }}
-          script: |
-            cd /opt/autotune-app
-            docker compose pull
-            docker compose up -d
+      - name: Update image tags in autotune manifests
+        env:
+          IMAGE_TAG: ${{ gitea.sha }}
+        run: |
+          SVC_MANIFEST="services/autotune/service-deployment.yaml"
+          APP_MANIFEST="services/autotune/app-deployment.yaml"
+          sed -i -E "s|(image: gitea\.labzand\.com/willemjan/autotune-service:)[^[:space:]]+|\1${IMAGE_TAG}|" "$SVC_MANIFEST"
+          sed -i -E "s|(image: gitea\.labzand\.com/willemjan/autotune-app:)[^[:space:]]+|\1${IMAGE_TAG}|" "$APP_MANIFEST"
+          grep -q "image: gitea.labzand.com/willemjan/autotune-service:${IMAGE_TAG}" "$SVC_MANIFEST"
+          grep -q "image: gitea.labzand.com/willemjan/autotune-app:${IMAGE_TAG}" "$APP_MANIFEST"
+          git config user.name "gitea-actions"
+          git config user.email "actions@labzand.com"
+          git add "$SVC_MANIFEST" "$APP_MANIFEST"
+          git diff --cached --quiet || (git commit -m "chore(autotune): update images to ${IMAGE_TAG:0:7}" && git push)
+
+      - name: Trigger Argo CD refresh
+        env:
+          ARGOCD_TOKEN: ${{ secrets.ARGOCD_TOKEN }}
+        run: |
+          if [ -n "$ARGOCD_TOKEN" ]; then
+            curl --fail --silent --show-error \
+              -H "Authorization: Bearer ${ARGOCD_TOKEN}" \
+              "https://argocd.labzand.com/api/v1/applications/autotune?refresh=hard" > /dev/null
+          else
+            echo "ARGOCD_TOKEN niet ingesteld — Argo CD pikt de commit op via webhook of polling."
+          fi
