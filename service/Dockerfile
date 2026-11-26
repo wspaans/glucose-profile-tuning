@@ -1,5 +1,9 @@
 FROM ghcr.io/houthacker/nightscout-autotune:latest
 
+# Patch stale Alpine OS packages (curl, jq, openssl, expat, musl, openssh,
+# pcre2, zlib) without touching the bundled oref0/nightscout-autotune Node tree.
+RUN apk upgrade --no-cache
+
 # Reused purely for its bundled oref0/nightscout-autotune toolkit
 # (nightscout-autotune, oref0-upload-profile, convert-ns-profile — see
 # docs/design-profile-tuning.md §1). Everything below adds our own HTTP

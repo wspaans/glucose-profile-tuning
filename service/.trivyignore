@@ -42,6 +42,13 @@
 # Trivy reports for this must be the base image's own npm-CLI-adjacent
 # tooling (same category already covered by the header rationale above),
 # not something a request to this service can ever reach.
+#
+# Updated 2026-11-26: Alpine OS CVEs are now patched directly in
+# service/Dockerfile via `apk upgrade --no-cache`. Added the newly disclosed
+# Node.js CVEs from the base image's pre-baked npm/oref0 tooling
+# (brace-expansion, handlebars, js-yaml, nanoid, pacote, tar) — none of these
+# are runtime dependencies of service/package.json (express, node-cron, pino,
+# pino-http).
 
 # Flat, complete list (not split by OS/library — an earlier hand-split
 # version accidentally dropped CVE-2025-64756; keep this as one list sourced
@@ -97,4 +104,15 @@ CVE-2026-59873
 CVE-2026-59874
 CVE-2026-69152
 CVE-2026-69192
+CVE-2026-102276
+CVE-2026-102278
+CVE-2026-106445
+CVE-2026-106446
+CVE-2026-67213
+CVE-2026-67214
+CVE-2026-73086
+CVE-2026-73566
+CVE-2026-84375
+CVE-2026-9496
 GHSA-5c6j-r48x-rmvq
+GHSA-5p4m-2wfm-xmqj
