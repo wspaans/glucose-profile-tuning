@@ -10,11 +10,13 @@ trigger/status filters, and the staged/switched audit columns.
 """
 
 import hashlib
+from pathlib import Path
 
 from streamlit.testing.v1 import AppTest
 
 import service_client
 
+PAGE_FILE = Path(__file__).resolve().parent.parent / "pages" / "4_Geschiedenis.py"
 PASSWORD_HASH = hashlib.sha256(b"testpw").hexdigest()
 
 MANUAL_DONE = {
@@ -49,7 +51,7 @@ NIGHTLY_DONE_UNSTAGED = {
 def _run(monkeypatch, runs):
     monkeypatch.setenv("AUTOTUNE_APP_PASSWORD_HASH", PASSWORD_HASH)
     monkeypatch.setattr(service_client, "list_analyses", lambda **kwargs: runs)
-    at = AppTest.from_file("pages/4_Geschiedenis.py", default_timeout=10)
+    at = AppTest.from_file(PAGE_FILE, default_timeout=10)
     at.session_state["authenticated"] = True
     at.run()
     return at
@@ -135,7 +137,7 @@ def test_page_still_renders_when_list_analyses_fails(monkeypatch):
         raise service_client.AutotuneServiceError("Kon analysegeschiedenis niet ophalen: connection refused")
 
     monkeypatch.setattr(service_client, "list_analyses", raise_error)
-    at = AppTest.from_file("pages/4_Geschiedenis.py", default_timeout=10)
+    at = AppTest.from_file(PAGE_FILE, default_timeout=10)
     at.session_state["authenticated"] = True
     at.run()
 

@@ -2,8 +2,9 @@ FROM python:3.12-slim
 
 WORKDIR /app
 
-# Systeem-dependency voor de HEALTHCHECK hieronder
-RUN apt-get update && apt-get install -y --no-install-recommends curl \
+# Systeem-dependency voor de HEALTHCHECK hieronder + security-updates (o.a. libzstd1)
+RUN apt-get update && apt-get upgrade -y \
+    && apt-get install -y --no-install-recommends curl \
     && rm -rf /var/lib/apt/lists/*
 
 COPY requirements.txt .

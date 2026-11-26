@@ -15,12 +15,14 @@ writing this page, to avoid guessing at the mechanism).
 """
 
 import hashlib
+from pathlib import Path
 
 from streamlit.testing.v1 import AppTest
 
 import merge_profile
 import service_client
 
+PAGE_FILE = Path(__file__).resolve().parent.parent / "pages" / "2_Overzicht_Resultaat.py"
 PASSWORD_HASH = hashlib.sha256(b"testpw").hexdigest()
 
 CURRENT_PROFILE = {
@@ -67,7 +69,7 @@ DIA_GRID = 5
 
 def _run(monkeypatch, *, job_id=None):
     monkeypatch.setenv("AUTOTUNE_APP_PASSWORD_HASH", PASSWORD_HASH)
-    at = AppTest.from_file("pages/2_Overzicht_Resultaat.py", default_timeout=20)
+    at = AppTest.from_file(PAGE_FILE, default_timeout=20)
     at.session_state["authenticated"] = True
     if job_id is not None:
         at.session_state["current_job_id"] = job_id
