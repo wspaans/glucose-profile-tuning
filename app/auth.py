@@ -1,72 +1,60 @@
 """
-Wachtwoord-gate voor de autotune-app, identiek van opzet aan
-glucose-dashboard/auth.py (bewust gekopieerd, niet cross-repo geïmporteerd —
-zie docs/design-profile-tuning.md §2, NFR1 vraagt om volledige isolatie
-tussen de twee projecten).
+Authentik ForwardAuth gebruikerscontext voor de autotune-app, identiek van opzet
+aan glucose-dashboard/auth.py (bewust gekopieerd, niet cross-repo geïmporteerd —
+zie docs/design-profile-tuning.md §2, NFR1 vraagt om volledige isolatie tussen
+de twee projecten).
 
-Gebruikt een losse omgevingsvariabele (`AUTOTUNE_APP_PASSWORD_HASH`) zodat
-het wachtwoord van deze app onafhankelijk is van dat van glucose-dashboard,
-ook al draaien beide containers straks op dezelfde LXC (120).
+Authenticatie en toegangscontrole verlopen volledig via Traefik ForwardAuth +
+Authentik (in-cluster ClusterIP, niet direct bereikbaar buiten Traefik).
+Traefik stuurt na authenticatie de `X-authentik-*`-headers mee, die hier via
+`st.context.headers` uitgelezen en in de zijbalk getoond worden.
 """
 
 from __future__ import annotations
 
-import hashlib
-import os
+from collections.abc import Mapping
+from dataclasses import dataclass
 
 import streamlit as st
 
 
-def require_auth() -> None:
-    """Blokkeer de pagina totdat het juiste wachtwoord is ingevoerd.
+@dataclass(frozen=True)
+class ForwardedUser:
+    """Ingelogde Authentik-gebruiker uit de doorgestuurde Traefik-headers."""
 
-    Moet als eerste statement van elke pagina aangeroepen worden (app.py en
-    elk bestand in pages/), omdat Streamlit iedere pagina als los script
-    uitvoert en er dus geen gedeelde process-state is buiten
-    `st.session_state`.
+    name: str
+    username: str
+    email: str
 
-    Gedrag:
-    - al geauthenticeerd in deze sessie (`st.session_state["authenticated"]`
-      is True) -> direct terugkeren, geen UI getoond.
-    - nog geen wachtwoord ingevoerd -> toon het invoerveld en stop de
-      scriptuitvoering hier (Streamlit's `st.stop()`), zodat niets van de
-      rest van de pagina alvast rendert.
-    - fout wachtwoord -> foutmelding, stop.
-    - juist wachtwoord -> sessie markeren als geauthenticeerd en herladen
-      (`st.rerun()`) zodat de pagina in zijn geauthenticeerde vorm opnieuw
-      uitgevoerd wordt.
+    @property
+    def display_name(self) -> str:
+        """Meest leesbare naam voor weergave in de UI."""
+        return self.name or self.username or self.email
+
+
+def parse_forwarded_user(headers: Mapping[str, str]) -> ForwardedUser | None:
+    """Lees Authentik ForwardAuth-headers (case-insensitive) uit een header-mapping."""
+    lowered = {k.lower(): v.strip() for k, v in headers.items() if isinstance(v, str)}
+    name = lowered.get("x-authentik-name", "")
+    username = lowered.get("x-authentik-username", "")
+    email = lowered.get("x-authentik-email", "")
+    if not (name or username or email):
+        return None
+    return ForwardedUser(name=name, username=username, email=email)
+
+
+def require_auth() -> ForwardedUser | None:  # pragma: no cover
+    """Toon de via Authentik ForwardAuth ingelogde gebruiker in de zijbalk.
+
+    Geen eigen wachtwoord-gate meer: toegang wordt afgedwongen door Traefik +
+    Authentik. Bij lokaal draaien of AppTest zonder proxy-headers retourneert
+    de functie `None` en blijft de pagina toegankelijk.
     """
-    if st.session_state.get("authenticated"):
-        return
-
-    st.title("Autotune profieladvies")
-    password = st.text_input("Wachtwoord", type="password")
-
-    if not password:
-        st.stop()
-
-    if verify_password(password, os.environ.get("AUTOTUNE_APP_PASSWORD_HASH", "")):
-        st.session_state["authenticated"] = True
-        st.rerun()
-
-    st.error("Onjuist wachtwoord")
-    st.stop()
-
-
-def verify_password(password: str, expected_hash: str) -> bool:
-    """Vergelijk een ingevoerd wachtwoord met de geconfigureerde sha256-hash.
-
-    Args:
-        password: de ruwe, door de gebruiker ingevoerde waarde.
-        expected_hash: de geconfigureerde sha256-hexdigest
-            (`AUTOTUNE_APP_PASSWORD_HASH`). Een lege string (niet
-            geconfigureerd) levert altijd False op — dit voorkomt dat een
-            vergeten configuratie per ongeluk iedereen doorlaat in plaats
-            van iedereen te blokkeren.
-
-    Returns:
-        True als sha256(password) exact overeenkomt met expected_hash.
-    """
-    if not expected_hash:
-        return False
-    return hashlib.sha256(password.encode("utf-8")).hexdigest() == expected_hash
+    user = parse_forwarded_user(st.context.headers)
+    if user is not None:
+        details = f":material/account_circle: **{user.display_name}**"
+        if user.email and user.email != user.display_name:
+            details = f"{details}  \n{user.email}"
+        st.sidebar.caption(f"{details}  \n[Uitloggen](/outpost.goauthentik.io/sign_out)")
+        st.sidebar.divider()
+    return user
