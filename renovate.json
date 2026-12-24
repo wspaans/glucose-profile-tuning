@@ -1,0 +1,25 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended"],
+  "automerge": false,
+  "assignees": ["willemjan"],
+  "schedule": ["before 6am on monday"],
+  "packageRules": [
+    {
+      "groupName": "Python minor and patch updates",
+      "matchManagers": ["pip_requirements", "pep621"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "labels": ["dependencies", "python"]
+    },
+    {
+      "groupName": "Node minor and patch updates",
+      "matchManagers": ["npm"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "labels": ["dependencies", "nodejs"]
+    },
+    {
+      "matchManagers": ["dockerfile", "docker-compose"],
+      "labels": ["dependencies", "docker"]
+    }
+  ]
+}
