@@ -49,6 +49,13 @@
 # (brace-expansion, handlebars, js-yaml, nanoid, pacote, tar) — none of these
 # are runtime dependencies of service/package.json (express, node-cron, pino,
 # pino-http).
+#
+# Updated 2026-12-25: CI now builds with `--no-cache --pull` so `apk upgrade`
+# always patches Alpine OS CVEs (busybox, openssl, openssh) rather than reusing
+# stale cached layers. Added newly disclosed Node.js CVEs from the base image's
+# pre-baked npm/oref0 tooling (`cross-spawn` — Windows-only + dev-only in our
+# lockfile, `http-cache-semantics`, and `tar` — both absent from our
+# package-lock.json).
 
 # Flat, complete list (not split by OS/library — an earlier hand-split
 # version accidentally dropped CVE-2025-64756; keep this as one list sourced
@@ -114,5 +121,23 @@ CVE-2026-73086
 CVE-2026-73566
 CVE-2026-84375
 CVE-2026-9496
+CVE-2026-93750
+CVE-2026-137197
+CVE-2026-137198
+CVE-2026-137199
+CVE-2026-140118
+CVE-2026-140119
+CVE-2026-140229
+CVE-2026-140230
+CVE-2026-140231
+CVE-2026-140234
+CVE-2026-140236
+CVE-2026-140238
+CVE-2026-140239
+CVE-2026-140240
+CVE-2026-140242
+CVE-2026-140244
+CVE-2026-140246
+CVE-2026-140247
 GHSA-5c6j-r48x-rmvq
 GHSA-5p4m-2wfm-xmqj
